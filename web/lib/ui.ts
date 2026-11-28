@@ -200,7 +200,8 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], opts: { align?:
   document.body.append(menu);
   const place = () => {
     const r = anchor.getBoundingClientRect();
-    const mw = menu.offsetWidth, mh = menu.offsetHeight;
+    const mw = menu.offsetWidth;
+    const mh = Math.min(menu.offsetHeight, window.innerHeight - 16);
     let left = opts.align === 'end' ? r.right - mw : r.left;
     left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
     let top = r.bottom + 4;
@@ -210,7 +211,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], opts: { align?:
   };
   place();
   anchor.setAttribute('aria-expanded', 'true');
-  const onDoc = (e: MouseEvent) => { if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close(); };
+  const onDoc = (e: Event) => { if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close(); };
   const onKey = (e: KeyboardEvent) => {
     const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus(); }
@@ -220,6 +221,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], opts: { align?:
   };
   const onScroll = (e: Event) => { if (!menu.contains(e.target as Node)) close(); };
   setTimeout(() => {
+    document.addEventListener('pointerdown', onDoc, true);
     document.addEventListener('mousedown', onDoc, true);
     window.addEventListener('resize', close);
     window.addEventListener('scroll', onScroll, true);
@@ -231,6 +233,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], opts: { align?:
     closed = true;
     menu.remove();
     anchor.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', onDoc, true);
     document.removeEventListener('mousedown', onDoc, true);
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', close);
@@ -265,19 +268,23 @@ export function installTooltips() {
     tipEl.style.top = `${top}px`;
     tipFor = target;
   };
+  const canHover = () => !window.matchMedia || window.matchMedia('(hover: hover)').matches;
   const hide = () => { clearTimeout(tipTimer); tipEl?.classList.remove('visible'); tipFor = null; };
   document.addEventListener('mouseover', (e) => {
+    if (!canHover()) return;
     const t = (e.target as Element).closest?.('[data-tip]') as HTMLElement | null;
     if (t === tipFor) return;
     hide();
     if (t) tipTimer = window.setTimeout(() => show(t), 380);
   });
   document.addEventListener('focusin', (e) => {
+    if (!canHover()) return;
     const t = (e.target as Element).closest?.('[data-tip]') as HTMLElement | null;
     hide();
     if (t && t.matches(':focus-visible')) show(t);
   });
   document.addEventListener('focusout', hide);
+  document.addEventListener('pointerdown', hide, true);
   document.addEventListener('mousedown', hide, true);
   window.addEventListener('scroll', hide, true);
 }
