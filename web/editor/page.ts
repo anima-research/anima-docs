@@ -1053,6 +1053,10 @@ function build(root: HTMLElement, me: Me, detail: DocDetail, ctx: BuildContext):
 
   // ------------------------------------------------------------------ presence
 
+  /** How many presence avatars fit cleanly in the header at the current viewport width. */
+  const presenceLimit = () => (window.innerWidth <= 480 ? 1 : window.innerWidth <= 960 ? 2 : 5);
+  let lastPresenceLimit = presenceLimit();
+
   const renderPresence = rafThrottle(() => {
     const seen = new Map<string, { name: string; color: string; kind: string; client: number; cursor: any }>();
     provider.awareness.getStates().forEach((s: any, client: number) => {
@@ -1061,14 +1065,40 @@ function build(root: HTMLElement, me: Me, detail: DocDetail, ctx: BuildContext):
       if (!prev || (!prev.cursor && s.cursor)) seen.set(s.user.sub, { name: s.user.name, color: s.user.color, kind: s.user.kind, client, cursor: s.cursor });
     });
     const people = [...seen.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'human' ? -1 : 1));
-    const shown = people.slice(0, 5);
+    const limit = presenceLimit();
+    lastPresenceLimit = limit;
+    const shown = people.slice(0, limit);
+    const overflow = people.length - shown.length;
+    const moreBtn = overflow > 0
+      ? h('button.presence-more', {
+        type: 'button',
+        'aria-label': `${people.length} people in this document`,
+        'aria-haspopup': 'menu',
+        'data-tip': people.slice(limit).map((p) => p.name).join(', '),
+        onclick: (e: MouseEvent) => {
+          const anchor = e.currentTarget as HTMLElement;
+          openMenu(anchor, [
+            { heading: `${people.length} in this document`, plain: true },
+            ...people.map((p) => {
+              const what = p.kind === 'agent' ? 'Agent' : p.kind === 'service' ? 'Service' : '';
+              return {
+                label: p.name,
+                hint: what || (p.cursor ? undefined : 'viewing'),
+                disabled: !p.cursor,
+                onSelect: () => jumpTo(p.cursor),
+              };
+            }),
+          ], { align: 'start' });
+        },
+      }, `+${overflow}`)
+      : null;
     presenceEl.replaceChildren(...shown.map((p) => {
       const what = p.kind === 'agent' ? 'Agent' : p.kind === 'service' ? 'Service' : '';
       return h('button.presence-btn', {
         type: 'button', 'aria-label': `${p.name}${what ? ` (${what.toLowerCase()})` : ''}: jump to cursor`, 'data-tip': `${p.name}${what ? ` · ${what}` : ''}${p.cursor ? '' : ' · viewing'}`,
         onclick: () => jumpTo(p.cursor),
       }, avatar(p, 30, { ring: true }));
-    }), ...(people.length > 5 ? [h('span.presence-more', { 'data-tip': people.slice(5).map((p) => p.name).join(', ') }, `+${people.length - 5}`)] : []));
+    }), ...(moreBtn ? [moreBtn] : []));
     presenceEl.hidden = people.length === 0;
   });
   const jumpTo = (cursor: any) => {
@@ -1341,9 +1371,19 @@ function build(root: HTMLElement, me: Me, detail: DocDetail, ctx: BuildContext):
     rail.setDrawer(open);
   }
 
-  const ro = new ResizeObserver(rafThrottle(() => computeLayout()));
+  const ro = new ResizeObserver(rafThrottle(() => {
+    computeLayout();
+    if (presenceLimit() !== lastPresenceLimit) renderPresence();
+  }));
   ro.observe(body);
-  cleanups.push(() => ro.disconnect());
+  // On narrow screens the nav panel overlays the document; tapping outside dismisses it.
+  const onBodyPointerDown = (e: Event) => {
+    if (!navOpen || window.innerWidth > 900) return;
+    const t = e.target as Node;
+    if (!nav.el.contains(t) && !navBtn.contains(t)) setNav(false);
+  };
+  body.addEventListener('pointerdown', onBodyPointerDown, true);
+  cleanups.push(() => { ro.disconnect(); body.removeEventListener('pointerdown', onBodyPointerDown, true); });
   setMode(mode);
   setNav(navOpen);
   // Everything the update listener touches exists now: start reconciling the view with the nodes.
