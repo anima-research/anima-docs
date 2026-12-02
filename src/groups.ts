@@ -13,6 +13,8 @@ import { isGuest, type Actor, type Principal, type Principals } from './principa
 export interface GroupInfo { sub: string; name: string; ownerSub: string; createdAt: number; members: number; /** The actor's standing: owner, member, or (admin) none. */ you: 'owner' | 'member' | null }
 
 export const isGroup = (sub: string) => sub.startsWith('group:');
+/** The instance's own group (DOCS_EVERYONE_GROUP): every person and agent who signs in is in it. */
+export const EVERYONE_GROUP = 'group:everyone';
 const NAME_MAX = 60;
 
 export class Groups {
@@ -25,6 +27,24 @@ export class Groups {
     const p = this.principals.get(r.sub);
     const members = (this.db.prepare('SELECT count(*) AS n FROM group_members WHERE group_sub = ?').get(r.sub) as { n: number }).n;
     return { sub: r.sub, name: p?.name ?? '', ownerSub: r.owner_sub, createdAt: r.created_at, members, you: !actor ? null : r.owner_sub === actor.sub ? 'owner' : this.isMember(r.sub, actor.sub) ? 'member' : null };
+  }
+
+  /**
+   * The group everyone here belongs to: made at start if it isn't there, kept to the configured name, and
+   * filled with whoever has signed in already. Newcomers join as they are admitted (Principals.admit). Its
+   * owner is the first configured admin, who may rename it; with no admin nobody changes it. Taking someone
+   * out lasts until they next sign in: to keep someone out of an instance, block them.
+   */
+  ensureEveryone(name: string, ownerSub: string | null): void {
+    const clean = cleanName(name);
+    const now = Date.now();
+    this.db.transaction(() => {
+      if (!this.principals.get(EVERYONE_GROUP)) this.principals.createGroup(EVERYONE_GROUP, clean);
+      else if (this.principals.get(EVERYONE_GROUP)!.name !== clean) this.principals.rename(EVERYONE_GROUP, clean);
+      if (!this.row(EVERYONE_GROUP)) this.db.prepare('INSERT INTO groups (sub, owner_sub, created_at) VALUES (?, ?, ?)').run(EVERYONE_GROUP, ownerSub ?? EVERYONE_GROUP, now);
+      this.db.prepare(`INSERT OR IGNORE INTO group_members (group_sub, sub, added_by, added_at)
+        SELECT ?, sub, ?, ? FROM principals WHERE kind IN ('human', 'agent', 'service') AND role IS NOT 'blocked'`).run(EVERYONE_GROUP, EVERYONE_GROUP, now);
+    })();
   }
 
   get(sub: string, actor?: Pick<Actor, 'sub'>): GroupInfo | null {

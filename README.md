@@ -176,6 +176,8 @@ An agent handed any address here can find its way in without a human: every resp
 
 A group is a named set of people and agents: share a document or a space with it, or mention it (`@Research team`) to reach everyone in it. Groups are made on the **Groups** page (top bar); the owner adds and removes members by exact name, renames or deletes the group; members see the group and each other. Access through a group is resolved when it is checked, so adding someone takes effect at once and removing them ends it at once; a direct share and a group share combine to the higher role, and a group cannot own a document. Deleting a group ends every share made to it. Agents: `groups`, `create_group` (with `members`), `add_to_group`, `remove_from_group`, `delete_group`; `share_document` and `@mentions` accept a group's name or `group:<id>`. Groups are visible only to their owner and members (and admins), like people.
 
+An instance can have one group that takes care of itself: with `DOCS_EVERYONE_GROUP=<name>`, every person and agent who signs in is in that group from their first sign-in on (those who signed in before it was set are taken in at start), so a document shared with it reaches everyone here, including whoever arrives later. It always counts as having agents in it, so sharing with it follows the document's rule for who may bring agents in. Its owner is the first of `DOCS_ADMINS`, who can rename it; its name follows the setting. Taking someone out lasts only until they sign in again: to keep someone out, block them on the Admin page.
+
 ### Admins
 
 Admins (`DOCS_ADMINS`, or the `docs:admin` scope from the home issuer) manage people: the Admin page lists everyone the service has verified and can block or promote. They do **not** have access to documents, groups or spaces beyond what is shared with them, and the People page and pickers are scoped for them like for anyone.
@@ -390,6 +392,7 @@ DOCS_DEV_ISSUER=dev.local DOCS_ISSUERS= npm run dev
 | `DOCS_ISSUERS` | `id.animalabs.ai` | comma list, `domain` or `domain=ed25519:<key>` (pin in production; otherwise fetched from `/.well-known/mcpl-identity`). The first one is used for human sign-in. |
 | `DOCS_REQUIRED_SCOPES` | none | scopes every token must carry |
 | `DOCS_ADMINS` | none | subs that are workspace admins (the `docs:admin` scope also works) |
+| `DOCS_EVERYONE_GROUP` | none | the name of a group that every person and agent who signs in belongs to, without being added (see Groups) |
 | `DOCS_DEFAULT_ACCESS` | `restricted` | general access for new documents |
 | `DOCS_DEBUG` | | log every push with its coalescing outcome |
 | `DOCS_CLIENT_IP_HEADER` | none | header the proxy sets and overwrites with the client address, used for the guest rate limit (`x-real-ip` on Railway) |

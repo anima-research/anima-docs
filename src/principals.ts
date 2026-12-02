@@ -44,7 +44,7 @@ const fromRow = (r: Row): Principal => ({ sub: r.sub, name: r.name, kind: r.kind
 
 /** Emits 'role' { sub, role } when an admin changes someone's standing. */
 export class Principals extends EventEmitter {
-  constructor(private db: DB, private opts: { admins: string[]; homeIssuer: string }) { super(); this.setMaxListeners(50); }
+  constructor(private db: DB, private opts: { admins: string[]; homeIssuer: string; everyoneGroup?: string | null }) { super(); this.setMaxListeners(50); }
 
   /**
    * Record a verified identity and return the actor, refusing blocked
@@ -66,6 +66,9 @@ export class Principals extends EventEmitter {
     `).run({ sub: who.sub, name: who.name, kind: who.kind, issuer: who.issuer, color: colorFor(who.sub), now });
     const p = this.get(who.sub)!;
     if (p.role === 'blocked') throw new Fault(403, 'This identity is blocked on this service.');
+    // Everyone who signs in belongs to the instance's own group, when it has one (groups.ts `ensureEveryone`).
+    const all = this.opts.everyoneGroup;
+    if (all) this.db.prepare('INSERT OR IGNORE INTO group_members (group_sub, sub, added_by, added_at) VALUES (?, ?, ?, ?)').run(all, p.sub, all, now);
     // Admin by scope is honored from the home issuer only.
     const admin = p.role === 'admin' || this.opts.admins.includes(p.sub) || (who.issuer === this.opts.homeIssuer && who.scopes.includes('docs:admin'));
     return { ...p, scopes: who.scopes, admin, via, exp: who.exp };
