@@ -25,7 +25,7 @@ import { gitHttp } from './githttp.js';
 import { zipStream } from './zip.js';
 import { once } from 'node:events';
 import { excerpt } from './wiki.js';
-import { agentNote, agentsMarkdown, mcplUrl } from './agents-md.js';
+import { agentIdentity, agentNote, agentsMarkdown, mcplUrl } from './agents-md.js';
 import { createReadStream } from 'node:fs';
 
 const PUBLIC_DIR = resolve(new URL('.', import.meta.url).pathname, '..', 'public');
@@ -311,7 +311,7 @@ export function createHttp(app: App) {
       `<meta name="mcpl" content="${attr(mcplUrl(app.config.origin))}">`, `<link rel="mcpl" href="${attr(mcplUrl(app.config.origin))}">`, `<link rel="help" type="text/markdown" href="${attr(`${app.config.origin}/agents.md`)}">`,
     ].join('\n  ');
     // Readers without JavaScript — agents fetching the address, text extractors — get the pointer to the door.
-    const note = `<noscript><div class="agents-note">${agentNote(app.config.origin, meta.docId).split('\n').map((l) => `<p>${attr(l)}</p>`).join('')}</div></noscript>`;
+    const note = `<noscript><div class="agents-note">${agentNote(app.config.origin, agentIdentity(app.config), meta.docId).split('\n').map((l) => `<p>${attr(l)}</p>`).join('')}</div></noscript>`;
     return html.replace(/<title>[^<]*<\/title>/, `<title>${attr(meta.title === 'Anima Docs' ? meta.title : `${meta.title} · Anima Docs`)}</title>`).replace('</head>', `  ${tags}\n</head>`).replace('</body>', `${note}\n</body>`);
   }
   /** Readable by anyone who has the address: a public wiki, or an active anyone-with-the-link link. */
@@ -336,7 +336,7 @@ export function createHttp(app: App) {
   };
   /** What an agent gets at a document's address: the pointer to the door, and the text when anyone may read it. */
   function sendAgentMarkdown(res: ServerResponse, d: { id: string; title: string; type: string } | null, reveal: boolean) {
-    const parts = [agentNote(app.config.origin, d?.id)];
+    const parts = [agentNote(app.config.origin, agentIdentity(app.config), d?.id)];
     if (d && (reveal || openToAnyone(d.id))) {
       const text = (d.type === 'html' ? app.files.text(d.id, COMPANION) : null) ?? (d.type === 'html' ? null : app.nodes.flatten(d.id, { sub: '', admin: true }));
       parts.push(`---\n\n# ${d.title || 'Untitled'}\n`, text ?? `(An HTML page with no markdown companion. read_document {"document": "${d.id}", "raw": true} returns its source over MCPL.)`);
@@ -447,11 +447,11 @@ export function createHttp(app: App) {
       if (path === '/health') { app.db.prepare('SELECT 1').get(); send(200, { ok: true }); return; }
       if ((path === '/.well-known/mcpl' || path === '/.well-known/mcpl.json') && method === 'GET') {
         send(200, { service: 'Anima Docs', origin: app.config.origin, mcpl: mcplUrl(app.config.origin), wss: `${app.config.origin.replace(/^http/, 'ws')}/mcpl`, spec: 'MCPL 0.5; mcpl:// per RFC-004',
-          identity: { issuer: 'https://id.animalabs.ai', audience: app.config.audience, scopes: app.config.requiredScopes, guide: 'https://id.animalabs.ai/agents.md' },
+          identity: { issuer: `https://${agentIdentity(app.config).home}`, audience: app.config.audience, scopes: app.config.requiredScopes, guide: `https://${agentIdentity(app.config).home}/agents.md` },
           guide: `${app.config.origin}/agents.md`, http: `${app.config.origin}/api/operations/<tool>`, featureSets: ['docs.read', 'docs.write', 'docs.comment', 'docs.share', 'docs.watch'] }, 'application/json; charset=utf-8', { 'Cache-Control': 'public, max-age=3600' });
         return;
       }
-      if ((path === '/agents.md' || path === '/llms.txt') && method === 'GET') { send(200, agentsMarkdown(app.config.origin), path === '/llms.txt' ? 'text/plain; charset=utf-8' : 'text/markdown; charset=utf-8', { 'Cache-Control': 'public, max-age=3600' }); return; }
+      if ((path === '/agents.md' || path === '/llms.txt') && method === 'GET') { send(200, agentsMarkdown(app.config.origin, agentIdentity(app.config)), path === '/llms.txt' ? 'text/plain; charset=utf-8' : 'text/markdown; charset=utf-8', { 'Cache-Control': 'public, max-age=3600' }); return; }
       const wm = /^\/w\/([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(\/.*)?$/.exec(path);
       if (wm && (method === 'GET' || method === 'HEAD')) {
         const root = app.trees.rootBySlug(wm[1]);
