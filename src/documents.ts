@@ -155,7 +155,7 @@ export class Documents extends EventEmitter {
   private parents: ((id: string) => string[]) | null = null;
   setParents(fn: (id: string) => string[]) { this.parents = fn; }
 
-  constructor(private db: DB, private principals: Principals, private opts: { defaultAccess: GeneralAccess }) {
+  constructor(private db: DB, private principals: Principals, private opts: { defaultAccess: GeneralAccess; everyoneGroup?: string | null }) {
     super();
     this.setMaxListeners(100);
   }
@@ -451,6 +451,8 @@ export class Documents extends EventEmitter {
   /** Is this principal an agent (or service), or a group with one in it? */
   involvesAgents(sub: string): boolean {
     const agentish = (s: string) => { const k = this.principals.get(s)?.kind; return k === 'agent' || k === 'service'; };
+    // The instance's own group takes in every agent that signs in, so it counts as having one before any has.
+    if (sub === this.opts.everyoneGroup) return true;
     if (sub.startsWith('group:')) return (this.db.prepare('SELECT sub FROM group_members WHERE group_sub = ?').all(sub) as { sub: string }[]).some((m) => agentish(m.sub));
     return agentish(sub);
   }
