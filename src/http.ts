@@ -14,7 +14,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
 import { Fault, opaque, tokenHash, type Identity } from './auth.js';
-import { isGuest, type Actor } from './principals.js';
+import { awaited, isGuest, type Actor, type Principal } from './principals.js';
 import { attachMcpl } from './mcpl.js';
 import { Realtime, maskFor, publicActor, type WebSession } from './realtime.js';
 import { TOOLS, runTool } from './tools.js';
@@ -837,7 +837,7 @@ export function createHttp(app: App) {
           if (rest === '' && method === 'GET') {
             const { role } = app.docs.require(id, a, 'viewer');
             // Guests see the document, not who else has access to it.
-            send(200, { ...docView(id), acl: atLeast(role, 'viewer') && !isGuest(a.sub) ? app.docs.acl(id).map((x) => ({ ...x, label: P.label(x.sub), kind: P.get(x.sub)?.kind, name: P.get(x.sub)?.name, color: P.get(x.sub)?.color })) : [] });
+            send(200, { ...docView(id), acl: atLeast(role, 'viewer') && !isGuest(a.sub) ? app.docs.acl(id).map((x) => { const p = P.get(x.sub); return { ...x, label: P.label(x.sub), kind: p?.kind, name: p?.name, color: p?.color, waiting: !!p && awaited(p) }; }) : [] });
             return;
           }
           if (rest === '' && method === 'PATCH') {
@@ -949,8 +949,9 @@ export function createHttp(app: App) {
           if (rest === '' && method === 'DELETE') { app.docs.remove(id, a); send(200, { ok: true }); return; }
           if (rest === '/share' && method === 'POST') {
             const b = await json(req);
-            const p = P.resolve(String(b.who ?? ''));
-            app.docs.share(id, a, p.sub, b.role);
+            const give = (p: Principal) => app.docs.share(id, a, p.sub, b.role);
+            // Access can wait for an agent that has not signed in here yet; ownership and removal are for someone already here.
+            if (b.role === 'none' || b.role === 'owner') give(P.resolve(String(b.who ?? ''))); else P.giving(String(b.who ?? ''), give);
             send(200, { ok: true });
             return;
           }
@@ -1049,7 +1050,7 @@ export function createHttp(app: App) {
           }
         }
         // ------------------------------------------------ groups
-        const groupView = (g: import('./groups.js').GroupInfo) => ({ ...g, name: g.name, members: app.groups.members(g.sub).map((m) => ({ sub: m.sub, name: m.name, kind: m.kind, color: m.color, label: P.label(m.sub) })) });
+        const groupView = (g: import('./groups.js').GroupInfo) => ({ ...g, name: g.name, members: app.groups.members(g.sub).map((m) => ({ sub: m.sub, name: m.name, kind: m.kind, color: m.color, label: P.label(m.sub), waiting: awaited(m) })) });
         if (path === '/api/groups' && method === 'GET') { send(200, { groups: app.groups.listFor(a).map(groupView) }); return; }
         if (path === '/api/groups' && method === 'POST') { const b = await json(req); send(201, groupView(app.groups.create(a, String(b.name ?? '')))); return; }
         const gm = /^\/api\/groups\/([^/]+)(\/members)?$/.exec(path);
@@ -1060,7 +1061,7 @@ export function createHttp(app: App) {
           if (!gm[2] && method === 'GET') { send(200, groupView(app.groups.get(gsub, a)!)); return; }
           if (!gm[2] && method === 'PATCH') { const b = await json(req); send(200, groupView(app.groups.rename(a, gsub, String(b.name ?? '')))); return; }
           if (!gm[2] && method === 'DELETE') { app.groups.remove(a, gsub); send(200, { ok: true }); return; }
-          if (gm[2] && method === 'POST') { const b = await json(req); const who = P.resolve(String(b.who ?? '')); send(200, groupView(app.groups.addMember(a, gsub, who.sub))); return; }
+          if (gm[2] && method === 'POST') { const b = await json(req); send(200, groupView(P.giving(String(b.who ?? ''), (who) => app.groups.addMember(a, gsub, who.sub)))); return; }
           if (gm[2] && method === 'DELETE') { const b = await json(req); const who = P.resolve(String(b.who ?? '')); send(200, groupView(app.groups.removeMember(a, gsub, who.sub))); return; }
         }
         if (path === '/api/people' && method === 'GET') {

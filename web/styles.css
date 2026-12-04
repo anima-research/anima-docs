@@ -168,6 +168,7 @@ h1, h2, h3 { color: var(--text-strong); }
 .spacer { flex: 1; }
 .mono { font-family: var(--font-mono); font-size: 12.5px; }
 .you-tag { color: var(--text-3); font-weight: 500; margin-left: 4px; }
+.wait-tag { color: var(--text-3); font-weight: 500; font-size: 12px; margin-left: 6px; font-style: italic; }
 .dot-sep { color: var(--text-3); }
 
 /* ------------------------------------------------------------------ buttons & inputs */

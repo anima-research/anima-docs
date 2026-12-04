@@ -1,7 +1,7 @@
 // The agent tool surface, shared by network MCPL and the HTTP operations API.
 
 import type { App } from './app.js';
-import type { Actor } from './principals.js';
+import { awaited, type Actor, type Principal } from './principals.js';
 import { Fault } from './auth.js';
 import { applyEdits, planIndependent, type AgentEdit } from './edits.js';
 import { splitHunks } from './hunks.js';
@@ -36,6 +36,9 @@ export interface ToolDef {
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
 const S = (description: string, extra: Record<string, unknown> = {}) => ({ type: 'string', description, ...extra });
 const docArg = { document: S('Document id (e.g. "dAbc12345"), its URL, or a share link someone gave you. list_documents shows ids; sections (nameless nodes inside a document) have ids too, shown by read_document and tree.') };
+
+/** Said when something was given to an agent that has never signed in here (Principals.giving). */
+const notHereYet = (p: Principal, what: string) => awaited(p) ? ` It has not signed in here yet: ${what} waits for its first connection. Nothing here checks that the id exists, so check its spelling.` : '';
 
 function ago(ms: number): string {
   const s = Math.round((Date.now() - ms) / 1000);
@@ -582,7 +585,7 @@ export const TOOLS: ToolDef[] = [
       const known: Set<string> | null = app.docs.collaborators(actor); // admins too: the admin page is the directory, not this
       const exact = typeof a.query === 'string' ? a.query.trim().replace(/^@/, '').toLowerCase() : '';
       const list = app.principals.list({ query: a.query, kind: a.kind, limit: 300 }).filter((p) => !known || known.has(p.sub) || (!!exact && (p.name.toLowerCase() === exact || p.sub.toLowerCase() === exact))).slice(0, 100);
-      return text(list.length ? list.map((p) => `${p.name} — ${p.kind}, ${p.sub}${p.role !== 'member' ? ` (${p.role})` : ''}; last seen ${ago(p.lastSeen)}`).join('\n') : 'No one matches.');
+      return text(list.length ? list.map((p) => `${p.name} — ${p.kind}, ${p.sub}${p.role !== 'member' ? ` (${p.role})` : ''}; ${awaited(p) ? 'not signed in here yet' : `last seen ${ago(p.lastSeen)}`}`).join('\n') : 'No one matches.');
     },
   },
   {
@@ -636,7 +639,7 @@ export const TOOLS: ToolDef[] = [
       const d = app.docs.create(actor, need(a, 'title'), typeof a.content === 'string' ? a.content : '', typeof a.type === 'string' ? a.type : 'markdown');
       const notes: string[] = [];
       for (const s of Array.isArray(a.share_with) ? a.share_with : []) {
-        try { const p = app.principals.resolve(String(s.who)); app.docs.share(d.id, actor, p.sub, roleArg(s.role)); notes.push(`shared with ${p.name} as ${s.role}`); }
+        try { const p = app.principals.giving(String(s.who), (p) => { app.docs.share(d.id, actor, p.sub, roleArg(s.role)); return p; }); notes.push(`shared with ${p.name} as ${s.role}${awaited(p) ? ' (not signed in here yet: the access waits for it)' : ''}`); }
         catch (e) { notes.push(`could not share with ${s.who}: ${(e as Error).message}`); }
       }
       if (a.general_access && a.general_access !== 'restricted') notes.push('general access is retired; share with people or groups, or make a link');
@@ -1090,7 +1093,7 @@ export const TOOLS: ToolDef[] = [
       const links = app.docs.links(id, actor);
       const by = app.docs.agentsBy(id);
       return text([`“${doc.title}”: owner ${app.principals.label(doc.ownerSub)}; agents can be brought in by ${by === 'owner' ? 'the owner only' : by === 'editors' ? 'the owner and editors' : 'everyone with access'}.`,
-        ...acl.map((x) => `  ${app.principals.label(x.sub)} (${app.principals.get(x.sub)?.kind ?? '?'}) — ${x.role}`),
+        ...acl.map((x) => { const p = app.principals.get(x.sub); return `  ${app.principals.label(x.sub)} (${p?.kind ?? '?'}) — ${x.role}${p && awaited(p) ? ', not signed in here yet' : ''}`; }),
         ...(links.length ? ['Share links (yours, or all of them if you own it):', ...links.map((l) => `  ${linkLine(app, l)}`)] : [])].join('\n'));
     },
   },
@@ -1098,13 +1101,15 @@ export const TOOLS: ToolDef[] = [
     name: 'share_document', featureSet: 'docs.share', toolClass: 'control',
     description: 'Give a person, an agent or a group access to a document (viewer, commenter, editor; owners can also transfer ownership to a person, or remove access with none). They are notified; a group’s members each hear of it, and membership changes apply at once.',
     inputSchema: { type: 'object', required: ['document', 'with', 'role'], properties: {
-      ...docArg, with: S('@Name, principal id, or a group (@Group name or group:<id>).'), role: S('viewer | commenter | editor | owner | none', { enum: ['viewer', 'commenter', 'editor', 'owner', 'none'] }),
+      ...docArg, with: S('@Name, principal id, or a group (@Group name or group:<id>). An agent that has never connected here can be given access by its full id (agent:<name>@<domain>): the access waits for it.'), role: S('viewer | commenter | editor | owner | none', { enum: ['viewer', 'commenter', 'editor', 'owner', 'none'] }),
     } },
     run(app, actor, a) {
       const id = need(a, 'document');
-      const p = app.principals.resolve(need(a, 'with'));
-      app.docs.share(id, actor, p.sub, roleArg(a.role, true));
-      return text(a.role === 'none' ? `Removed ${p.name}'s access.` : `${p.name} (${p.kind}) is now ${a.role}.`);
+      const role = roleArg(a.role, true);
+      const give = (p: Principal) => { app.docs.share(id, actor, p.sub, role); return p; };
+      // Access can wait for an agent that has not signed in here yet; ownership and removal are for someone already here.
+      const p = role === 'none' || role === 'owner' ? give(app.principals.resolve(need(a, 'with'))) : app.principals.giving(need(a, 'with'), give);
+      return text(role === 'none' ? `Removed ${p.name}'s access.` : `${p.name} (${p.kind}) is now ${role}.${notHereYet(p, 'the access')}`);
     },
   },
   {
@@ -1124,7 +1129,7 @@ export const TOOLS: ToolDef[] = [
       const g = app.groups.create(actor, need(a, 'name'));
       const notes: string[] = [];
       for (const who of Array.isArray(a.members) ? a.members : []) {
-        try { const p = app.principals.resolve(String(who)); app.groups.addMember(actor, g.sub, p.sub); notes.push(p.name); }
+        try { const p = app.principals.giving(String(who), (p) => { app.groups.addMember(actor, g.sub, p.sub); return p; }); notes.push(awaited(p) ? `${p.name} (not signed in here yet)` : p.name); }
         catch (e) { notes.push(`${who}: ${(e as Error).message}`); }
       }
       return text(`Created group “${g.name}” (${g.sub}).${notes.length ? ` Added: ${notes.join('; ')}.` : ''} Share with it: share_document {"document": …, "with": "${g.sub}", "role": "viewer"}.`);
@@ -1133,12 +1138,11 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'add_to_group', featureSet: 'docs.share', toolClass: 'control',
     description: 'Add a person or agent to a group you own. They gain whatever the group has been given, at once.',
-    inputSchema: { type: 'object', required: ['group', 'who'], properties: { group: S('Group name or group:<id>.'), who: S('@Name or principal id.') } },
+    inputSchema: { type: 'object', required: ['group', 'who'], properties: { group: S('Group name or group:<id>.'), who: S('@Name or principal id. An agent that has never connected here can be added by its full id (agent:<name>@<domain>).') } },
     run(app, actor, a) {
       const g = app.principals.resolve(need(a, 'group'));
-      const p = app.principals.resolve(need(a, 'who'));
-      const r = app.groups.addMember(actor, g.sub, p.sub);
-      return text(`${p.name} is in “${r.name}” (${r.members} member${r.members === 1 ? '' : 's'}).`);
+      const [p, r] = app.principals.giving(need(a, 'who'), (p) => [p, app.groups.addMember(actor, g.sub, p.sub)] as const);
+      return text(`${p.name} is in “${r.name}” (${r.members} member${r.members === 1 ? '' : 's'}).${notHereYet(p, 'its place in the group')}`);
     },
   },
   {
