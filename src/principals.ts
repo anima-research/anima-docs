@@ -9,6 +9,10 @@ import { Fault, type Identity, type PrincipalKind } from './auth.js';
 export type Kind = PrincipalKind | 'guest' | 'group';
 export const isGuest = (sub: string) => sub.startsWith('guest:');
 const GUEST_SUFFIX = ' (guest)';
+/** An agent's id as its home node writes it: agent:<name>@<domain>. */
+const AGENT_ID = /^agent:([^\s@]{1,64}@[^\s@]{1,128})$/;
+/** An agent that was given something here before it ever signed in (Principals.giving). */
+export const awaited = (p: Pick<Principal, 'lastSeen'>) => p.lastSeen === 0;
 const ANIMALS = ['Otter', 'Heron', 'Lynx', 'Marten', 'Ibis', 'Fox', 'Hare', 'Wren', 'Badger', 'Kestrel', 'Newt', 'Moth', 'Seal', 'Crane', 'Vole', 'Finch', 'Gecko', 'Owl', 'Stoat', 'Tern'];
 
 export interface Principal {
@@ -62,7 +66,8 @@ export class Principals extends EventEmitter {
     this.db.prepare(`
       INSERT INTO principals (sub, name, kind, issuer, color, first_seen, last_seen)
       VALUES (@sub, @name, @kind, @issuer, @color, @now, @now)
-      ON CONFLICT(sub) DO UPDATE SET name = excluded.name, kind = excluded.kind, last_seen = excluded.last_seen
+      ON CONFLICT(sub) DO UPDATE SET name = excluded.name, kind = excluded.kind, last_seen = excluded.last_seen,
+        first_seen = CASE WHEN principals.last_seen = 0 THEN excluded.first_seen ELSE principals.first_seen END
     `).run({ sub: who.sub, name: who.name, kind: who.kind, issuer: who.issuer, color: colorFor(who.sub), now });
     const p = this.get(who.sub)!;
     if (p.role === 'blocked') throw new Fault(403, 'This identity is blocked on this service.');
@@ -176,6 +181,23 @@ export class Principals extends EventEmitter {
     if (rows.length === 1) return fromRow(rows[0]);
     if (rows.length > 1) throw new Fault(409, `"${s}" is ambiguous: ${rows.map((r) => r.sub).join(', ')}. Use the full id.`);
     throw new Fault(404, `No one named "${s}" has used this service yet.`);
+  }
+
+  /**
+   * Give something to whoever `ref` names (see resolve). An agent's full id that has never signed in here
+   * is accepted too: an entry is made for it, so what it is given is there when it first connects. The
+   * entry belongs to the home issuer, so only the home node can present that id (admit). Until then it is
+   * named by its id and its last_seen is 0 (`awaited`). The entry is kept only if `give` succeeds.
+   */
+  giving<T>(ref: string, give: (p: Principal) => T): T {
+    const s = ref.trim().replace(/^@/, '');
+    const id = AGENT_ID.exec(s);
+    if (!id || this.get(s)) return give(this.resolve(ref));
+    return this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO principals (sub, name, kind, issuer, color, first_seen, last_seen) VALUES (?, ?, 'agent', ?, ?, ?, 0)`)
+        .run(s, id[1], this.opts.homeIssuer, colorFor(s), Date.now());
+      return give(this.get(s)!);
+    })();
   }
 
   /**

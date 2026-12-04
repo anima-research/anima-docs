@@ -43,7 +43,7 @@ export class Groups {
       else if (this.principals.get(EVERYONE_GROUP)!.name !== clean) this.principals.rename(EVERYONE_GROUP, clean);
       if (!this.row(EVERYONE_GROUP)) this.db.prepare('INSERT INTO groups (sub, owner_sub, created_at) VALUES (?, ?, ?)').run(EVERYONE_GROUP, ownerSub ?? EVERYONE_GROUP, now);
       this.db.prepare(`INSERT OR IGNORE INTO group_members (group_sub, sub, added_by, added_at)
-        SELECT ?, sub, ?, ? FROM principals WHERE kind IN ('human', 'agent', 'service') AND role IS NOT 'blocked'`).run(EVERYONE_GROUP, EVERYONE_GROUP, now);
+        SELECT ?, sub, ?, ? FROM principals WHERE kind IN ('human', 'agent', 'service') AND role IS NOT 'blocked' AND last_seen > 0`).run(EVERYONE_GROUP, EVERYONE_GROUP, now);
     })();
   }
 

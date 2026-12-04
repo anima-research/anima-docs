@@ -61,10 +61,10 @@ export interface TreeView {
   placements: Placement[];
 }
 
-export interface AclEntry { sub: string; role: Role; label: string; kind?: Kind; name?: string; grantedBy: string; grantedAt: number }
+export interface AclEntry { sub: string; role: Role; label: string; kind?: Kind; name?: string; grantedBy: string; grantedAt: number; /** An agent given access before it ever signed in here. */ waiting?: boolean }
 export interface DocDetail extends DocSummary { acl: AclEntry[] }
 
-export interface GroupMember { sub: string; name: string; kind: Kind; color: string; label: string }
+export interface GroupMember { sub: string; name: string; kind: Kind; color: string; label: string; /** An agent added before it ever signed in here. */ waiting?: boolean }
 export interface Group { sub: string; name: string; ownerSub: string; createdAt: number; members: GroupMember[]; you: 'owner' | 'member' | null }
 export interface Person { sub: string; name: string; kind: Kind; color: string; label: string; issuer: string; role: 'member' | 'admin' | 'blocked'; lastSeen: number }
 export interface AdminPrincipal extends Person { firstSeen: number; docs: number; watches: number }

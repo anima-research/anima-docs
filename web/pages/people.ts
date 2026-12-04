@@ -33,7 +33,7 @@ export function mountPeople(root: HTMLElement, me: Me): () => void {
         h('div.person-name', null, h('span', null, p.name), p.sub === me.sub ? h('span.you-tag', null, '(you)') : null),
         h('div.person-badges', null, kindBadge(p.kind, { showHuman: true }), issuerBadge(p.label), p.role === 'admin' ? h('span.role-tag.admin', null, 'Admin') : null, p.role === 'blocked' ? h('span.role-tag.blocked', null, 'Blocked') : null),
         h('div.person-sub', { title: p.sub }, p.sub),
-        h('div.person-seen', { title: fullTime(p.lastSeen) }, `Active ${relTime(p.lastSeen)}`)))));
+        p.lastSeen ? h('div.person-seen', { title: fullTime(p.lastSeen) }, `Active ${relTime(p.lastSeen)}`) : h('div.person-seen', null, 'Not signed in yet')))));
   };
 
   const load = async () => {
@@ -103,7 +103,7 @@ export function mountAdmin(root: HTMLElement, me: Me): () => void {
           isGuest ? h('td.muted', null, 'Share link') : h('td.mono', null, p.issuer),
           h('td.num', null, String(p.docs)),
           h('td.num', null, String(p.watches)),
-          h('td', { title: fullTime(p.lastSeen) }, relTime(p.lastSeen)),
+          p.lastSeen ? h('td', { title: fullTime(p.lastSeen) }, relTime(p.lastSeen)) : h('td.muted', null, 'Not signed in yet'),
           h('td', null, p.sub === me.sub ? h('span.role-tag.admin', { title: me.admin && p.role !== 'admin' ? 'Admin through your sign-in scope' : 'You can’t change your own role' }, me.admin ? 'Admin' : p.role === 'blocked' ? 'Blocked' : 'Member') : sel));
       }))));
   };

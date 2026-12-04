@@ -45,7 +45,7 @@ export function mountGroups(root: HTMLElement, me: Me): () => void {
     const manage = g.you === 'owner' || me.admin;
     const members = g.members.map((m) => h('div.member-row', null,
       avatar({ name: m.name, kind: m.kind, color: m.color }, 34),
-      h('div.share-who', null, h('div.share-name', null, m.name, m.sub === me.sub ? h('span.you-tag', null, '(you)') : null, kindBadge(m.kind), issuerBadge(m.label)), h('div.share-sub', null, m.sub)),
+      h('div.share-who', null, h('div.share-name', null, m.name, m.sub === me.sub ? h('span.you-tag', null, '(you)') : null, kindBadge(m.kind), issuerBadge(m.label), m.waiting ? h('span.wait-tag', { title: 'Their place in the group is here for when they first sign in. Nothing checks that the id exists.' }, 'not signed in yet') : null), h('div.share-sub', null, m.sub)),
       manage && m.sub !== g.ownerSub ? h('button.btn.ghost.sm', { type: 'button', onclick: async () => { try { await api.removeFromGroup(g.sub, m.sub); await load(); } catch (e) { toast(errorMessage(e), { kind: 'error' }); } } }, 'Remove') : h('span.meta', null, m.sub === g.ownerSub ? 'owner' : '')));
     const picker = manage ? peoplePicker({
       placeholder: 'Add a person or agent by name', label: 'Add a member',

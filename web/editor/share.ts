@@ -150,7 +150,8 @@ export function openShareDialog(opts: { docId: string; me: Me; title: string; on
       rows.push(h('div.share-row', null,
         avatar({ name, kind: a.kind, color: personBySub(a.sub)?.color }, 34),
         h('div.share-who', null,
-          h('div.share-name', null, name, you ? h('span.you-tag', null, '(you)') : null, kindBadge(a.kind), issuerBadge(a.label)),
+          h('div.share-name', null, name, you ? h('span.you-tag', null, '(you)') : null, kindBadge(a.kind), issuerBadge(a.label),
+            a.waiting ? h('span.wait-tag', { title: 'Their access is here for when they first sign in. Nothing checks that the id exists.' }, 'not signed in yet') : null),
           h('div.share-sub', null, a.sub)),
         control));
     }
