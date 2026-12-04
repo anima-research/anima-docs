@@ -61,18 +61,22 @@ function general(v: number): string {
  * colours and conditions in brackets are left out.
  */
 export function formatNumber(v: number, code: string, toDate: (n: number) => DateTime): string {
+  if (!Number.isFinite(v)) return String(v);
   const sections = code.replace(/\[[^\]]*\]/g, '').split(';');
-  if (sections.length > 1 && !isDateCode(sections[0])) {
+  if (sections.length > 1 && !isDateCode(sections[0].replace(/"[^"]*"/g, ''))) {
     if (v < 0 && sections[1]) return formatNumber(-v, sections[1], toDate);
     if (v === 0 && sections[2]) return formatNumber(0, sections[2], toDate);
   }
-  code = sections[0].replace(/"/g, '');
+  const raw = sections[0];
+  const unquoted = raw.replace(/"[^"]*"/g, '');
+  code = raw.replace(/"/g, '');
   if (!code || code === 'General') return general(v);
   if (code === '@') return general(v);
-  if (isDateCode(code)) {
+  if (isDateCode(unquoted)) {
     const d = toDate(v);
     let sawHours = false;
-    return code.replace(/yyyy|yy|mm|dd|hh|ss|m|d|h/gi, (t) => {
+    return raw.replace(/"([^"]*)"|yyyy|yy|mm|dd|hh|ss|m|d|h/gi, (t, lit: string | undefined) => {
+      if (lit !== undefined) return lit;
       const k = t.toLowerCase();
       if (k === 'yyyy') return String(d.year);
       if (k === 'yy') return two(d.year % 100);
@@ -141,7 +145,8 @@ export class Calc {
 
   value(sheet: Sheet, row: number, col: number): CellValue {
     const id = this.ids.get(sheet.id);
-    return id === undefined ? null : this.hf.getCellValue({ sheet: id, row, col });
+    if (id === undefined || row < 0 || col < 0 || row >= sheet.rows.length || col >= sheet.cols.length) return null;
+    return this.hf.getCellValue({ sheet: id, row, col });
   }
 
   readonly toDate = (n: number): DateTime => {
@@ -150,6 +155,7 @@ export class Calc {
 
   /** The format a number is shown with: the cell's or its column's, else what the value is (a date reads as a date). */
   formatFor(sheet: Sheet, row: number, col: number): string {
+    if (row < 0 || col < 0 || row >= sheet.rows.length || col >= sheet.cols.length) return '';
     const own = formatOf(this.book, sheet, row, col);
     if (own) return own;
     const id = this.ids.get(sheet.id);
