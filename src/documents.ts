@@ -233,6 +233,7 @@ export class Documents extends EventEmitter {
    * A link works only while whoever made it could still make it: an owner for
    * "anyone" links, an editor for "members" links (by base role, and not
    * blocked). Removing someone's access therefore also ends their links.
+   * Transferring ownership doesn't: the "anyone" links pass to the new owner.
    */
   private linkBacked(l: Pick<LinkRow, 'doc_id' | 'created_by' | 'audience' | 'group_sub'>): boolean {
     if (l.audience === 'group' && (!l.group_sub || !this.db.prepare('SELECT 1 FROM groups WHERE sub = ?').get(l.group_sub))) return false; // the group is gone
@@ -417,6 +418,8 @@ export class Documents extends EventEmitter {
         this.db.prepare('UPDATE documents SET owner_sub = ? WHERE id = ?').run(granteeSub, docId);
         this.db.prepare('DELETE FROM doc_acl WHERE doc_id = ? AND sub = ?').run(docId, granteeSub);
         this.db.prepare(`INSERT OR REPLACE INTO doc_acl (doc_id, sub, role, granted_by, granted_at) VALUES (?, ?, 'editor', ?, ?)`).run(docId, doc.ownerSub, actor.sub, Date.now());
+        // Their "anyone" links go with the document, as the new owner's: only an owner can back one (see linkBacked).
+        this.db.prepare(`UPDATE doc_links SET created_by = ? WHERE doc_id = ? AND created_by = ? AND audience = 'anyone' AND revoked_at IS NULL`).run(granteeSub, docId, doc.ownerSub);
       })();
     } else if (role === 'none') {
       this.db.prepare('DELETE FROM doc_acl WHERE doc_id = ? AND sub = ?').run(docId, granteeSub);

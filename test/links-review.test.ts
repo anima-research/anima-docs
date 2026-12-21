@@ -50,18 +50,35 @@ test('H1: a link stops working when its maker loses the access needed to make it
   docs.share(d.id, owner, gen.sub, 'none');
   assert.equal(docs.role(d.id, gen), null);
 
-  // Ownership transferred: the old owner's public links end with it.
-  const pub = docs.createLink(d.id, owner, { role: 'viewer', audience: 'anyone' });
-  assert.ok(docs.hasPublicLink(d.id));
-  docs.share(d.id, owner, ed.sub, 'owner');
-  assert.equal(docs.hasPublicLink(d.id), false);
-  assert.equal(docs.peekLink(pub.key).active, false);
-
   // A blocked maker's links stop too.
-  const edPub = docs.createLink(d.id, ed, { role: 'viewer', audience: 'anyone' });
-  docs.redeemLink(edPub.key, reader);
-  principals.setRole(ed.sub, 'blocked');
-  assert.equal(docs.peekLink(edPub.key).active, false);
+  const pub = docs.createLink(d.id, owner, { role: 'viewer', audience: 'anyone' });
+  assert.equal(docs.peekLink(pub.key).active, true);
+  principals.setRole(owner.sub, 'blocked');
+  assert.equal(docs.peekLink(pub.key).active, false);
+});
+
+test('ownership transferred: public links keep working, as the new owner\'s', () => {
+  const { docs, actor } = core();
+  const owner = actor('Owner'), next = actor('Next'), reader = actor('Reader'), late = actor('Late');
+  const d = docs.create(owner, 'Plan');
+  const pub = docs.createLink(d.id, owner, { role: 'viewer', audience: 'anyone' });
+  const off = docs.createLink(d.id, owner, { role: 'viewer', audience: 'anyone' });
+  docs.revokeLink(off.id, owner);
+  docs.redeemLink(pub.key, reader);
+  docs.share(d.id, owner, next.sub, 'owner');
+  assert.equal(docs.hasPublicLink(d.id), true);
+  assert.equal(docs.role(d.id, reader), 'viewer', 'whoever came in through it stays');
+  assert.equal(docs.redeemLink(pub.key, late).role, 'viewer', 'and it still opens for others');
+  assert.equal(docs.peekLink(off.key).active, false, 'a revoked link stays revoked');
+  assert.deepEqual(docs.links(d.id, next).map((l) => [l.id, l.createdBy]), [[pub.id, next.sub]]);
+
+  // It no longer depends on the old owner, and the new one can turn it off.
+  docs.share(d.id, next, owner.sub, 'none');
+  assert.equal(docs.peekLink(pub.key).active, true);
+  assert.throws(() => docs.revokeLink(pub.id, owner));
+  docs.revokeLink(pub.id, next);
+  assert.equal(docs.peekLink(pub.key).active, false);
+  assert.equal(docs.role(d.id, reader), null);
 });
 
 // ---------------------------------------------------------------- server-level
