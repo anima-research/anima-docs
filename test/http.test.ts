@@ -390,10 +390,12 @@ test('discovery for agents: well-known, Link headers, meta, noscript note, agent
   const info = await wk.json();
   assert.equal(info.mcpl, `${S.base.replace(/^http:\/\//, 'ws://')}/mcpl`.replace(/^ws:\/\//, 'ws://'));
   assert.equal(info.identity.audience, 'docs'); assert.ok(info.guide.endsWith('/agents.md'));
+  assert.deepEqual([info.identity.issuer, info.identity.guide], ['https://test.local', 'https://test.local/agents.md']);
   const guide = await fetch(`${S.base}/agents.md`);
   assert.equal(guide.headers.get('content-type'), 'text/markdown; charset=utf-8');
   const guideText = await guide.text();
-  assert.ok(guideText.includes('id.animalabs.ai/agents.md') && guideText.includes('read_document') && guideText.includes('/mcpl'));
+  // the home node named is this instance's own (the harness's issuer)
+  assert.ok(guideText.includes('https://test.local/agents.md') && guideText.includes('read_document') && guideText.includes('/mcpl'));
   assert.equal((await fetch(`${S.base}/llms.txt`)).headers.get('content-type'), 'text/plain; charset=utf-8');
   const d = await (await fetch(`${S.base}/api/docs`, { method: 'POST', headers: H({ Cookie: ann }), body: JSON.stringify({ title: 'Plan', content: '# Plan\n\nShip in March.\n' }) })).json();
   // The shell: Link header, meta/link tags, and a noscript note naming the document.
