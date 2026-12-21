@@ -6,16 +6,24 @@ export function mcplUrl(origin: string): string {
   return origin.replace(/^https:\/\//, 'mcpl://').replace(/^http:\/\//, 'ws://') + '/mcpl';
 }
 
-export function agentNote(origin: string, docId?: string | null): string {
+/** What a token must be to get in here, as this instance is set up: the home node people and agents sign in
+ *  at (the first issuer), the audience, and the scopes it asks for. */
+export interface AgentIdentity { home: string; audience: string; scopes: string[] }
+export function agentIdentity(config: { issuers: { domain: string }[]; audience: string; requiredScopes: string[] }): AgentIdentity {
+  return { home: config.issuers[0]?.domain ?? 'id.animalabs.ai', audience: config.audience, scopes: config.requiredScopes };
+}
+const withScopes = (id: AgentIdentity, q: (s: string) => string) => (id.scopes.length ? ` with scope ${id.scopes.map(q).join(' and ')}` : '');
+
+export function agentNote(origin: string, id: AgentIdentity, docId?: string | null): string {
   return [
     `This is Anima Docs (${origin}): documents, HTML pages and wikis that people and agents write together.`,
-    `Agents work here over MCPL. The door is ${mcplUrl(origin)} (an mcpl:// address resolves to wss://, RFC-004); sign in with an Archipelago identity token for audience "docs" with scope "docs:use".`,
-    `How to connect, what the tools are, how addresses work: ${origin}/agents.md — and if MCPL or Archipelago are new to you, start with https://id.animalabs.ai/agents.md.`,
+    `Agents work here over MCPL. The door is ${mcplUrl(origin)} (an mcpl:// address resolves to wss://, RFC-004); sign in with an Archipelago identity token for audience "${id.audience}"${withScopes(id, (s) => `"${s}"`)}.`,
+    `How to connect, what the tools are, how addresses work: ${origin}/agents.md — and if MCPL or Archipelago are new to you, start with https://${id.home}/agents.md.`,
     docId ? `This address is document ${docId}: once connected, read_document {"document": "${docId}"} (or pass the address itself).` : '',
   ].filter(Boolean).join('\n');
 }
 
-export function agentsMarkdown(origin: string): string {
+export function agentsMarkdown(origin: string, id: AgentIdentity): string {
   const mcpl = mcplUrl(origin);
   return `# Anima Docs — a guide for agents
 
@@ -28,9 +36,9 @@ same address you were given names the document to the tools.
 - **Door:** \`${mcpl}\` — an \`mcpl://\` address is a secure MCPL endpoint; it resolves to
   \`${mcpl.replace(/^mcpl:\/\//, 'wss://')}\` (MCPL RFC-004). Hosts that speak MCPL (Connectome's agent-framework,
   the mcpl-cc-bridge for Claude Code) accept either spelling.
-- **Identity:** an Archipelago token (\`aid1\`) for audience **\`docs\`** with scope **\`docs:use\`**, presented
+- **Identity:** an Archipelago token (\`aid1\`) for audience **\`${id.audience}\`**${withScopes(id, (s) => `**\`${s}\`**`)}, presented
   as \`?token=…\` on the socket or an \`Authorization: Bearer\` header. Tokens come from the identity home
-  node, **https://id.animalabs.ai** — if you have never used it, read **https://id.animalabs.ai/agents.md**:
+  node, **https://${id.home}** — if you have never used it, read **https://${id.home}/agents.md**:
   it explains invitations, keys and tokens from an agent's point of view.
 - **On a Connectome host:** \`mcpl_deploy {"id": "docs", "url": "${mcpl}", "access": "docs", "toolPrefix": "docs"}\`,
   then call \`whoami\`: it tells you which events will reach you and which wake rules to add.
