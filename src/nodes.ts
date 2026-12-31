@@ -20,7 +20,7 @@ import type { Actor } from './principals.js';
 const NO_SHEET_SECTIONS = 'A spreadsheet is a document of its own: it has no sections, and cannot be mounted inside another document yet (link to it instead).';
 
 /** `{{node:<id>}}` mounts inline; `{{node:<id>|aside}}` mounts as a sidebar panel (a wiki aside). Still a whole line. */
-export const MARKER_RE = /^\{\{node:([A-Za-z0-9]+)(?:\|(aside))?\}\}[ \t]*$/;
+export const MARKER_RE = /^\{\{node:([A-Za-z0-9]+)(?:\|(aside))?\}\}[ \t]*\r?$/;
 export type MountRole = 'inline' | 'aside';
 export const marker = (id: string, role: MountRole = 'inline') => (role === 'aside' ? `{{node:${id}|aside}}` : `{{node:${id}}}`);
 export const MAX_DEPTH = 12;
@@ -38,7 +38,7 @@ export function scanMounts(text: string): { child: string; line: number; from: n
   for (;;) {
     const i = text.indexOf('\n', at);
     const to = i < 0 ? text.length : i;
-    if (to - at <= 66 && to - at >= 9) {
+    if (to - at >= 9 && text.startsWith('{{node:', at)) {
       const m = MARKER_RE.exec(text.slice(at, to));
       if (m) out.push({ child: m[1], line, from: at, to, role: m[2] === 'aside' ? 'aside' : 'inline' });
     }
@@ -50,9 +50,13 @@ export function scanMounts(text: string): { child: string; line: number; from: n
 
 export class Nodes extends EventEmitter {
   private comments: Comments | null = null;
+  private db: DB;
+  private docs: Documents;
 
-  constructor(private db: DB, private docs: Documents) {
+  constructor(db: DB, docs: Documents) {
     super();
+    this.db = db;
+    this.docs = docs;
     this.setMaxListeners(100);
     docs.setParents((id) => this.parentsOf(id));
     docs.on('loaded', (e: { docId: string }) => this.reindex(e.docId));
@@ -149,6 +153,7 @@ export class Nodes extends EventEmitter {
    *   change's text names besides is not that person's own writing.
    */
   private mayMount(parent: string, m: { child: string; from: number; to: number }, by: string | null, written: [number, number][], labelled: boolean, isNew: (child: string) => boolean): boolean {
+    if (this.wouldCycle(parent, m.child)) return false;
     if (this.vouched.has(`${parent}\n${m.child}`)) return true;
     const child = this.docs.get(m.child);
     if (!child || child.type === SHEET || by === null) return false;
@@ -193,7 +198,8 @@ export class Nodes extends EventEmitter {
     while (stack.length) {
       const cur = stack.pop()!;
       if (cur === parent) return true;
-      if (seen.has(cur) || seen.size > 5000) continue;
+      if (seen.has(cur)) continue;
+      if (seen.size >= 5000) return true;
       seen.add(cur);
       for (const c of this.childrenOf(cur)) stack.push(c.child);
     }
@@ -346,21 +352,24 @@ export class Nodes extends EventEmitter {
     const moving = scanMounts(rest).map((m) => m.child).filter((c) => this.childrenOf(parent).some((x) => x.child === c));
     const child = this.docs.createNode(actor, { title: opts.title ?? '', content: rest, type: doc.type, owner: doc.ownerSub, label: 'Split off from a document', vouch: (id) => { for (const c of moving) this.vouched.add(`${id}\n${c}`); } });
     // The moved text may be longer than a change reports of itself: index the new section now, while its mounts are vouched for.
-    this.reindex(child.id, actor.sub);
-    for (const c of moving) this.vouched.delete(`${child.id}\n${c}`);
+    try { this.reindex(child.id, actor.sub); } finally { for (const c of moving) this.vouched.delete(`${child.id}\n${c}`); }
     this.vouched.add(`${parent}\n${child.id}`);
-    const plan = this.comments?.planMove(parent) ?? [];
-    const sep = head.length === 0 || head.endsWith('\n') ? '' : '\n';
-    this.docs.edit(parent, { sub: actor.sub, via: actor.via ?? 'mcpl', label: 'Split a section off' }, (t) => {
-      t.delete(offset, text.length - offset);
-      t.insert(offset, `${sep}${marker(child.id)}\n`); // a line of the parent's own after the section, so text can follow it
-    });
-    this.comments?.applyMove(plan, (node, off, side) => {
-      if (node !== parent) return null;
-      if (off > offset || (off === offset && side === 'start')) return { node: child.id, offset: Math.max(0, off - offset - strippedNl) };
-      return null;
-    });
-    this.reindex(parent, actor.sub);
+    try {
+      const plan = this.comments?.planMove(parent) ?? [];
+      const sep = head.length === 0 || head.endsWith('\n') ? '' : '\n';
+      this.docs.edit(parent, { sub: actor.sub, via: actor.via ?? 'mcpl', label: 'Split a section off' }, (t) => {
+        t.delete(offset, text.length - offset);
+        t.insert(offset, `${sep}${marker(child.id)}\n`); // a line of the parent's own after the section, so text can follow it
+      });
+      this.comments?.applyMove(plan, (node, off, side) => {
+        if (node !== parent) return null;
+        if (off > offset || (off === offset && side === 'start')) return { node: child.id, offset: Math.max(0, off - offset - strippedNl) };
+        return null;
+      });
+      this.reindex(parent, actor.sub);
+    } finally {
+      this.vouched.delete(`${parent}\n${child.id}`);
+    }
     return this.docs.get(child.id)!;
   }
 
@@ -379,14 +388,18 @@ export class Nodes extends EventEmitter {
     const copied = this.mountCount(child) > 1;
     const plan = copied ? [] : (this.comments?.planMove(child) ?? []);
     // The section's own mounts come into the parent with its text.
-    for (const c of this.childrenOf(child)) this.vouched.add(`${parent}\n${c.child}`);
-    this.docs.edit(parent, { sub: actor.sub, via: actor.via ?? 'mcpl', label: copied ? 'Copied a section in' : 'Merged a section in' }, (t) => {
-      t.delete(m.from, m.to - m.from);
-      t.insert(m.from, body);
-    });
-    if (!copied) this.comments?.applyMove(plan, (node, off) => (node === child ? { node: parent, offset: m.from + off } : null));
-    this.reindex(parent, actor.sub);
-    for (const c of this.childrenOf(child)) this.vouched.delete(`${parent}\n${c.child}`);
+    const childMounts = this.childrenOf(child);
+    for (const c of childMounts) this.vouched.add(`${parent}\n${c.child}`);
+    try {
+      this.docs.edit(parent, { sub: actor.sub, via: actor.via ?? 'mcpl', label: copied ? 'Copied a section in' : 'Merged a section in' }, (t) => {
+        t.delete(m.from, m.to - m.from);
+        t.insert(m.from, body);
+      });
+      if (!copied) this.comments?.applyMove(plan, (node, off) => (node === child ? { node: parent, offset: m.from + off } : null));
+      this.reindex(parent, actor.sub);
+    } finally {
+      for (const c of childMounts) this.vouched.delete(`${parent}\n${c.child}`);
+    }
     return { copied };
   }
 
