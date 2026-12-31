@@ -17,14 +17,16 @@ export function flattenForm(doc: PDFDocument): void {
       const dict = doc.context.lookup(annot);
       if (!(dict instanceof PDFDict) || dict.lookup(SUBTYPE) !== PDFName.of('Widget')) continue;
       const widget = PDFWidgetAnnotation.fromDict(dict);
-      const N = PDFName.of('N'), ref = widget.AP()?.get(N), normal = doc.context.lookup(ref);
-      const AP = doc.context.obj({});
+      // A copy, with the rest of what is in it: a field the library leaves in place still works.
+      const AP = widget.AP()?.clone(), N = PDFName.of('N'), ref = AP?.get(N);
+      if (!AP || !ref) continue;
+      const normal = doc.context.lookup(ref);
       if (normal instanceof PDFDict) {
         // A box has a drawing for each state. The states keep their names as they are: decoded and encoded again, some come out as others.
         const states = doc.context.obj({});
         for (const [state, drawing] of normal.entries()) states.set(state, drawable(doc, widget, drawing));
         AP.set(N, states);
-      } else if (ref) AP.set(N, drawable(doc, widget, ref));
+      } else AP.set(N, drawable(doc, widget, ref));
       dict.set(PDFName.of('AP'), AP);
     }
   }
