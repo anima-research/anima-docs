@@ -16,7 +16,7 @@ import { PDFDocument, PDFName, StandardFonts, degrees, type PDFFont, type PDFIma
 import fontkit from '@pdf-lib/fontkit';
 import { h } from './lib/dom';
 import { icon } from './lib/icons';
-import { flattenForm } from './pdfflatten';
+import { flattenForm, holds as fontHolds, rewritten } from './pdfflatten';
 import { pageMapper, shownBox } from './pdfgeometry';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
@@ -442,7 +442,8 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
   async function build(): Promise<{ bytes: Uint8Array; signed: { id: string; kind: StampKind }[]; missed: string[]; open: boolean }> {
     const doc = await PDFDocument.load(original);
     const texts = items.filter((i): i is TextItem => i.type === 'text').map((i) => ({ item: i, text: (i.body.innerText ?? '').replace(/ /g, ' ').replace(/\n+$/, '') })).filter((t) => t.text.trim());
-    const typed = [...texts.map((t) => t.text), ...[...form.values()].filter((v) => v.type === 'text' && v.value !== v.initial).map((v) => String(v.value))].join('');
+    const flat = items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length > 0;
+    const typed = [...texts.map((t) => t.text), ...[...form.values()].filter((v) => v.type === 'text' && v.value !== v.initial).map((v) => String(v.value)), ...(flat ? rewritten(doc).map((r) => r.text) : [])].join('');
     // Helvetica writes Western European text; anything else needs a font that holds it (Latin, Cyrillic, Greek).
     let font: PDFFont;
     const plain = !/[^\n\x20-\x7e\xa1-\xff]/.test(typed);
@@ -452,7 +453,7 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
       // Whole, not a subset of it: subsetting fails in this pair of libraries (the file grows by the font, some 400 KB).
       font = await doc.embedFont(await (await fetch('/pdfjs/standard_fonts/LiberationSans-Regular.ttf')).arrayBuffer());
     }
-    const holds = (s: string) => { const set = new Set(font.getCharacterSet()); return [...s].every((ch) => ch === '\n' || set.has(ch.codePointAt(0)!)); };
+    const holds = (s: string) => fontHolds(font, s);
 
     const missed: string[] = [];
     const changedFields = [...form].filter(([, v]) => v.value !== v.initial);
@@ -479,9 +480,7 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
     // Signed: what was filled in becomes part of the page, no longer fields someone can change. Before anything is
     // placed on the page: a field drawn afterwards would cover the signature that stands in it.
     let open = false;
-    if (items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length) {
-      try { flattenForm(doc, font); } catch { open = true; }
-    }
+    if (flat) try { flattenForm(doc, font); } catch { open = true; }
 
     const pictures = new Map<Stamp, PDFImage>();
     for (const t of texts) {
