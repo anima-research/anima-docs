@@ -12,7 +12,7 @@ import { flattenForm } from '../web/pdfflatten.js';
 
 const hasPdfText = (() => { try { execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
-/** A form filled in by someone else: text fields (two of them not shown) and a ticked box, their appearances without /Subtype and /Type. */
+/** A form filled in by someone else: text fields (one hidden, one for print only) and a ticked box, their appearances without /Subtype and /Type. */
 async function filledElsewhere(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const page = doc.addPage([612, 792]);
@@ -65,7 +65,7 @@ test('flattening keeps the fields the signer did not touch, whoever filled them 
   const words = [...wordsOf(bytes).keys()];
   assert.ok(words.includes('RATE200'), 'the untouched value is still read');
   assert.ok(words.includes('NEWNAME') && !words.includes('OLDNAME'), 'the changed one is the new one');
-  assert.ok(!words.includes('HIDDENVALUE') && !words.includes('PRINTONLY'), 'what the form did not show stays unseen');
+  assert.ok(!words.includes('HIDDENVALUE') && words.includes('PRINTONLY'), 'what was hidden stays unseen; what is for print is there to be printed');
 });
 
 test('a drawing is fitted into its field as viewers do, and which one is drawn is left as it was', { skip: !hasPdfText && 'pdftotext is not installed' }, async () => {
@@ -88,9 +88,16 @@ test('a drawing is fitted into its field as viewers do, and which one is drawn i
   field({ FT: 'Btn', T: PDFString.of('agree'), V: 'Yes', AS: 'Yes', Rect: [72, 500, 172, 520], AP: states('TICKED', 'UNTICKED') });
   field({ FT: 'Btn', Ff: 1 << 15, T: PDFString.of('plan'), V: 'Off', Rect: [72, 470, 172, 490], AP: states('CHOSEN', 'UNCHOSEN') });
 
-  flattenForm(doc);
-  const words = wordsOf(await doc.save());
-  assert.deepEqual([...words.keys()].sort(), ['STAMP', 'TICKED', 'TURNED', 'UNCHOSEN']);
+  // A state whose name, "#2345", holds what reads as an escape once it is decoded.
+  const order = PDFName.of('#232345');
+  const boxes = doc.context.obj({ Off: drawn('NOORDER', [0, 0, 100, 20], 2, 5, 12) });
+  boxes.set(order, drawn('ORDER', [0, 0, 100, 20], 2, 5, 12));
+  field({ FT: 'Btn', T: PDFString.of('order'), V: order, AS: order, Rect: [72, 440, 172, 460], AP: { N: boxes } });
+
+  const read = await PDFDocument.load(await doc.save({ updateFieldAppearances: false }));
+  flattenForm(read);
+  const words = wordsOf(await read.save());
+  assert.deepEqual([...words.keys()].sort(), ['ORDER', 'STAMP', 'TICKED', 'TURNED', 'UNCHOSEN']);
   const stamp = words.get('STAMP')!, turned = words.get('TURNED')!;
   assert.ok(Math.abs(stamp.x - 150) < 2 && Math.abs(stamp.y - 410) < 6, `fitted into its field: ${JSON.stringify(stamp)}`);
   assert.ok(turned.x >= 298 && turned.x < 320 && turned.y > 205 && turned.y < 215, `turned within its field: ${JSON.stringify(turned)}`);

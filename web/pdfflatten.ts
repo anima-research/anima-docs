@@ -1,6 +1,6 @@
 // Making a filled-in form part of the pages: its fields become plain drawings.
 
-import { AnnotationFlags, PDFArray, PDFDict, PDFName, PDFNumber, PDFRef, PDFStream, PDFWidgetAnnotation, type PDFDocument } from '@cantoo/pdf-lib';
+import { AnnotationFlags, PDFArray, PDFDict, PDFName, PDFNumber, PDFStream, PDFWidgetAnnotation, type PDFDocument, type PDFObject } from '@cantoo/pdf-lib';
 
 const SUBTYPE = PDFName.of('Subtype');
 
@@ -13,31 +13,36 @@ export function flattenForm(doc: PDFDocument): void {
   const form = doc.getForm();
   form.updateFieldAppearances();
   for (const page of doc.getPages()) {
-    for (const ref of page.node.Annots()?.asArray() ?? []) {
-      const dict = doc.context.lookup(ref);
+    for (const annot of page.node.Annots()?.asArray() ?? []) {
+      const dict = doc.context.lookup(annot);
       if (!(dict instanceof PDFDict) || dict.lookup(SUBTYPE) !== PDFName.of('Widget')) continue;
       const widget = PDFWidgetAnnotation.fromDict(dict);
-      const N = widget.AP()?.get(PDFName.of('N')), normal = doc.context.lookup(N);
-      // One drawing, or one for each state of a box.
-      if (normal instanceof PDFDict) dict.set(PDFName.of('AP'), doc.context.obj({ N: Object.fromEntries(normal.entries().map(([state, r]) => [state.decodeText(), drawable(doc, widget, r)])) }));
-      else if (N instanceof PDFRef) dict.set(PDFName.of('AP'), doc.context.obj({ N: drawable(doc, widget, N) }));
+      const N = PDFName.of('N'), ref = widget.AP()?.get(N), normal = doc.context.lookup(ref);
+      const AP = doc.context.obj({});
+      if (normal instanceof PDFDict) {
+        // A box has a drawing for each state. The states keep their names as they are: decoded and encoded again, some come out as others.
+        const states = doc.context.obj({});
+        for (const [state, drawing] of normal.entries()) states.set(state, drawable(doc, widget, drawing));
+        AP.set(N, states);
+      } else if (ref) AP.set(N, drawable(doc, widget, ref));
+      dict.set(PDFName.of('AP'), AP);
     }
   }
   form.flatten({ updateFieldAppearances: false });
 }
 
 /** A field's drawing as it can stand on the page, looking as it does in the field. */
-function drawable<T>(doc: PDFDocument, widget: PDFWidgetAnnotation, ref: T): T | PDFRef {
-  const { context } = doc, drawing = context.lookup(ref as PDFRef);
+function drawable(doc: PDFDocument, widget: PDFWidgetAnnotation, ref: PDFObject): PDFObject {
+  const { context } = doc, drawing = context.lookup(ref);
   if (!(drawing instanceof PDFStream)) return ref;
   const { width, height } = widget.getRectangle();
-  // Hidden, for print only, or of no size: the signer did not see it, so it is not on what they signed.
-  if (widget.hasFlag(AnnotationFlags.Hidden) || widget.hasFlag(AnnotationFlags.NoView) || !width || !height) return context.register(context.formXObject([]));
+  // Hidden, or of no size: neither seen nor printed, so it is not on what was signed.
+  if (widget.hasFlag(AnnotationFlags.Hidden) || !width || !height) return context.register(context.formXObject([]));
   // Some writers (Acrobat among them) leave this out. Viewers forgive that in a field, but skip a drawing on a page that does not say what it is.
   if (!drawing.dict.has(SUBTYPE)) drawing.dict.set(SUBTYPE, PDFName.of('Form'));
   const fit = fitting(drawing, width, height);
   if (!fit) return ref;
-  return context.register(context.stream(`${fit.map((n) => n.toFixed(5)).join(' ')} cm /Drawing Do`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { XObject: { Drawing: ref as PDFRef } } }));
+  return context.register(context.stream(`${fit.map((n) => n.toFixed(5)).join(' ')} cm /Drawing Do`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { XObject: { Drawing: ref } } }));
 }
 
 /** What fits a drawing's box, turned by its matrix, into a field of this size, as viewers do; null when it fits as it is. */
