@@ -42,6 +42,9 @@ export interface Config {
   exportKey: string | null;
   /** How often open sockets' roles are re-derived (link expiry has no event). */
   roleSweepMs: number;
+  /** DOCS_EVERYONE_GROUP: the name of a group that every person and agent who signs in here belongs to, without
+   *  anyone adding them (groups.ts). Unset = no such group. */
+  everyoneGroup: string | null;
   /**
    * Browser sessions: signed in for this many days since you last used the
    * service (renewed at most daily), but never longer than `sessionMaxDays`
@@ -85,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultAccess,
     devIssuer,
     roleSweepMs: Math.max(100, Number(env.DOCS_ROLE_SWEEP_MS ?? 10_000) || 10_000),
+    everyoneGroup: env.DOCS_EVERYONE_GROUP?.trim() || null,
     sessionDays: Math.max(1, Number(env.DOCS_SESSION_DAYS ?? 30) || 30),
     sessionMaxDays: Math.max(1, Number(env.DOCS_SESSION_MAX_DAYS ?? 90) || 90),
     history: {

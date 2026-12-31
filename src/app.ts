@@ -10,7 +10,7 @@ import { Media } from './media.js';
 import { DocFiles, PageKeys } from './files.js';
 import { GitRepos } from './gitrepo.js';
 import { PdfText } from './pdftext.js';
-import { Groups } from './groups.js';
+import { EVERYONE_GROUP, Groups } from './groups.js';
 import { Attention } from './attention.js';
 import { History, type HistoryOptions } from './history.js';
 import { Nodes } from './nodes.js';
@@ -54,10 +54,12 @@ export interface App {
 export function createApp(config: Config, issuers: Map<string, KeyObject>, opts: { attentionLog?: (m: string) => void; commentSettleMs?: number; suggestSettleMs?: number; history?: HistoryOptions; gitSettleMs?: number } = {}): App {
   const db = openDatabase(config.dataDir === ':memory:' ? ':memory:' : join(config.dataDir, 'docs.db'));
   const homeIssuer = config.devIssuer ?? config.issuers[0]?.domain ?? 'id.animalabs.ai';
-  const principals = new Principals(db, { admins: config.admins, homeIssuer });
-  const docs = new Documents(db, principals, { defaultAccess: config.defaultAccess });
+  const everyoneGroup = config.everyoneGroup ? EVERYONE_GROUP : null;
+  const principals = new Principals(db, { admins: config.admins, homeIssuer, everyoneGroup });
+  const docs = new Documents(db, principals, { defaultAccess: config.defaultAccess, everyoneGroup });
   const comments = new Comments(db, docs, principals);
   const groups = new Groups(db, principals);
+  if (config.everyoneGroup) groups.ensureEveryone(config.everyoneGroup, config.admins[0] ?? null);
   comments.membersOf = (g) => groups.memberSubs(g);
   groups.agentGuard = (actor, g) => {
     for (const r of db.prepare('SELECT doc_id FROM doc_acl WHERE sub = ?').all(g) as { doc_id: string }[]) {
