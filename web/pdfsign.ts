@@ -16,6 +16,7 @@ import { PDFDocument, PDFName, StandardFonts, degrees, type PDFFont, type PDFIma
 import fontkit from '@pdf-lib/fontkit';
 import { h } from './lib/dom';
 import { icon } from './lib/icons';
+import { flattenForm } from './pdfflatten';
 import { pageMapper, shownBox } from './pdfgeometry';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
@@ -475,6 +476,13 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
       }
     }
 
+    // Signed: what was filled in becomes part of the page, no longer fields someone can change. Before anything is
+    // placed on the page: a field drawn afterwards would cover the signature that stands in it.
+    let open = false;
+    if (items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length) {
+      try { flattenForm(doc); } catch { open = true; }
+    }
+
     const pictures = new Map<Stamp, PDFImage>();
     for (const t of texts) {
       const page = doc.getPage(t.item.page - 1);
@@ -503,11 +511,6 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
       if (!pictures.has(i.stamp)) pictures.set(i.stamp, await doc.embedPng(i.stamp.png));
       page.drawImage(pictures.get(i.stamp)!, { x: at.x, y: at.y, width: w, height: hh, rotate: degrees(m.rot) });
       if (i.fieldId && !i.fieldId.startsWith('own:')) signed.push({ id: i.fieldId, kind: i.kind });
-    }
-    // Signed: what was filled in becomes part of the page, no longer fields someone can change.
-    let open = false;
-    if (items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length) {
-      try { doc.getForm().flatten(); } catch { open = true; }
     }
     return { bytes: await doc.save(), signed, missed, open };
   }
