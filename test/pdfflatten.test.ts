@@ -141,3 +141,25 @@ test('a drawing that shows its value is kept as it is, also when the file asks f
   doc.getForm().getTextField('unit').acroField.setValue(PDFString.of('Suite 3'));
   assert.deepEqual(rewritten(doc).map((r) => r.text), ['Suite 3']);
 });
+
+test('what a stale form is taken to show: hex, dropdown labels, drawings that cannot be read, fields nobody sees', { skip: !hasPdfText && 'pdftotext is not installed' }, async () => {
+  const made = await PDFDocument.create();
+  const page = made.addPage([612, 792]), font = await made.embedFont(StandardFonts.Helvetica);
+  const drawn = (content: string, more = {}) => made.context.register(made.context.stream(content, { BBox: [0, 0, 200, 20], Resources: { Font: { F: font.ref } }, ...more }));
+  const field = (name: string, y: number, entries: Record<string, any>) => {
+    const ref = made.context.register(made.context.obj({ Type: 'Annot', Subtype: 'Widget', T: PDFString.of(name), F: 4, P: page.ref, DA: PDFString.of('/Helv 12 Tf 0 g'), Rect: [72, y, 272, y + 20], ...entries }));
+    page.node.addAnnot(ref);
+    made.getForm().acroForm.addField(ref);
+  };
+  made.getForm().acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True);
+  field('hex', 600, { FT: 'Tx', V: PDFString.of('USD200'), AP: { N: drawn('BT /F 12 Tf 2 5 Td <555344313030> Tj ET') } });
+  field('state', 560, { FT: 'Ch', Ff: 1 << 17, V: PDFString.of('02'), Opt: [[PDFString.of('01'), PDFString.of('UTAH')], [PDFString.of('02'), PDFString.of('NEVADA')]], AP: { N: drawn('BT /F 12 Tf 2 5 Td (UTAH) Tj ET') } });
+  field('unreadable', 520, { FT: 'Tx', V: PDFString.of('LEFT'), AP: { N: drawn('x', { Filter: 'Nonesuch' }) } });
+  field('hidden', 480, { FT: 'Tx', F: 2, V: PDFHexString.fromText('東京') });
+
+  const doc = await PDFDocument.load(await made.save({ updateFieldAppearances: false }));
+  assert.deepEqual(rewritten(doc).map((r) => r.text), ['USD200', 'NEVADA']);
+  flattenForm(doc, await doc.embedFont(StandardFonts.Helvetica));
+  const words = [...wordsOf(await doc.save()).keys()];
+  assert.ok(words.includes('USD200') && words.includes('NEVADA') && !words.includes('USD100') && !words.includes('UTAH') && !words.includes('02'), `${words}`);
+});

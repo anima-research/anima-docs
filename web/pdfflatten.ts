@@ -1,6 +1,6 @@
 // Making a filled-in form part of the pages: its fields become plain drawings.
 
-import { AnnotationFlags, PDFArray, PDFBool, PDFDict, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFStream, PDFString, PDFTextField, PDFWidgetAnnotation, decodePDFRawStream, type PDFDocument, type PDFFont, type PDFRef } from '@cantoo/pdf-lib';
+import { AnnotationFlags, PDFArray, PDFBool, PDFDict, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFStream, PDFString, PDFTextField, PDFWidgetAnnotation, decodePDFRawStream, type PDFDocument, type PDFFont, type PDFRef } from '@cantoo/pdf-lib';
 
 const N = PDFName.of('N'), V = PDFName.of('V'), OFF = PDFName.of('Off'), SUBTYPE = PDFName.of('Subtype');
 const RADIO = 1 << 15;
@@ -11,28 +11,38 @@ export function holds(font: PDFFont, text: string): boolean {
   return [...text].every((ch) => ch === '\n' || ch === '\r' || set.has(ch.codePointAt(0)!));
 }
 
-/** Whether a text field's drawing shows something else than its value, as far as the drawing can be read. */
+/** Hidden, for print only, or of no size: not seen by who fills in the form. */
+function unseen(widget: PDFWidgetAnnotation): boolean {
+  const { width, height } = widget.getRectangle();
+  return widget.hasFlag(AnnotationFlags.Hidden) || widget.hasFlag(AnnotationFlags.NoView) || !width || !height;
+}
+
+/** Whether a field's drawing shows something else than its value, as far as the drawing can be read. */
 function outdated(doc: PDFDocument, widget: PDFWidgetAnnotation, value: string): boolean {
   const drawing = doc.context.lookup(widget.AP()?.get(N));
   if (!(drawing instanceof PDFRawStream)) return false;
-  const written = [...new TextDecoder('latin1').decode(decodePDFRawStream(drawing).decode()).matchAll(/\(((?:\\[^]|[^\\()])*)\)|<([\da-f\s]*)>(?!>)/gi)];
+  let content: string;
+  try { content = new TextDecoder('latin1').decode(decodePDFRawStream(drawing).decode()); } catch { return false; }
   const bare = (t: string) => t.replace(/\s+/g, '');
-  const text = bare(written.map((m) => (m[1] !== undefined ? PDFString.of(m[1]).decodeText() : m[2])).join(''));
-  // Text in hex is in the font's own codes, which say nothing here: such a drawing is taken to be right.
-  return !text ? !!bare(value) : text !== bare(value) && written.every((m) => m[2] === undefined);
+  const text = bare([...content.matchAll(/\(((?:\\[^]|[^\\()])*)\)|<([\da-f\s]*)>(?!>)/gi)].map((m) => (m[1] !== undefined ? PDFString.of(m[1]) : PDFHexString.of(bare(m[2]))).decodeText()).join(''));
+  // Codes that are not letters are the font's own, and say nothing here: such a drawing is taken to be right.
+  return text !== bare(value) && !/[\x00-\x1f\ufffd]/.test(text);
 }
 
 /**
- * The text fields whose values are written anew when the form is flattened, with those values: they have no
- * drawing, or the file says its drawings may be older than its values (viewers write them anew, too) and this one is.
+ * The text fields and dropdowns whose values are written anew when the form is flattened, with what they show: they have
+ * no drawing, or the file says its drawings may be older than its values (viewers write them anew, too) and this one is.
  */
-export function rewritten(doc: PDFDocument): { field: PDFTextField; text: string }[] {
+export function rewritten(doc: PDFDocument): { field: PDFTextField | PDFDropdown; text: string }[] {
   const form = doc.getForm(), stale = form.acroForm.dict.lookup(PDFName.of('NeedAppearances')) === PDFBool.True;
   return form.getFields().flatMap((field) => {
-    const value = field instanceof PDFTextField && field.acroField.V();
-    if (!(value instanceof PDFString || value instanceof PDFHexString)) return [];
-    const text = value.decodeText();
-    return (field as PDFTextField).needsAppearancesUpdate() || (stale && field.acroField.getWidgets().some((w) => outdated(doc, w, text))) ? [{ field: field as PDFTextField, text }] : [];
+    if (!(field instanceof PDFTextField || field instanceof PDFDropdown)) return [];
+    const value = field.acroField.V(), seen = field.acroField.getWidgets().filter((w) => !unseen(w));
+    if (!seen.length || !(value instanceof PDFString || value instanceof PDFHexString)) return [];
+    let text = value.decodeText();
+    // A dropdown's value may stand for a label, which is what it shows.
+    if (field instanceof PDFDropdown) text = field.acroField.getOptions().find((o) => o.value.decodeText() === text)?.display?.decodeText() ?? text;
+    return field.needsAppearancesUpdate() || (stale && seen.some((w) => outdated(doc, w, text))) ? [{ field, text }] : [];
   });
 }
 
@@ -45,7 +55,10 @@ export function rewritten(doc: PDFDocument): { field: PDFTextField; text: string
 export function flattenForm(doc: PDFDocument, font: PDFFont): void {
   const form = doc.getForm(), anew = rewritten(doc);
   if (!anew.every((r) => holds(font, r.text))) throw new Error('A value in this form is in a script no font here holds.');
-  for (const { field } of anew) field.updateAppearances(font);
+  for (const { field, text } of anew) {
+    field.acroField.dict.set(V, PDFHexString.fromText(text));
+    field.updateAppearances(font);
+  }
   form.updateFieldAppearances(font);
   for (const page of doc.getPages()) {
     for (const ref of page.node.Annots()?.asArray() ?? []) {
@@ -64,16 +77,14 @@ function showAsViewed(doc: PDFDocument, widget: PDFWidgetAnnotation): void {
   if (!normal) return;
   // A box has a drawing for each state. A checkbox's own state says which is shown; of radio buttons, the one the group's value names.
   if (normal instanceof PDFDict) {
-    const parent = dict.lookupMaybe(PDFName.of('Parent'), PDFDict);
-    const own = (key: PDFName) => dict.lookup(key) ?? parent?.lookup(key);
-    const flags = own(PDFName.of('Ff')), value = own(V);
+    const inherited = (key: PDFName, d: PDFDict | undefined): unknown => d && (d.lookup(key) ?? inherited(key, d.lookupMaybe(PDFName.of('Parent'), PDFDict)));
+    const flags = inherited(PDFName.of('Ff'), dict), value = inherited(V, dict);
     const radio = flags instanceof PDFNumber && (flags.asNumber() & RADIO) !== 0;
     const state = radio ? value : widget.getAppearanceState() ?? value;
     ref = ((state instanceof PDFName ? normal.get(state) : undefined) ?? normal.get(OFF)) as PDFRef | undefined;
   }
-  const { width, height } = widget.getRectangle();
-  // Hidden, for print only, or of no size: the signer did not see it, so it is not on what they signed.
-  if (widget.hasFlag(AnnotationFlags.Hidden) || widget.hasFlag(AnnotationFlags.NoView) || !width || !height) ref = undefined;
+  // The signer did not see it, so it is not on what they signed.
+  if (unseen(widget)) ref = undefined;
 
   const drawing = context.lookup(ref);
   let shown = ref;
@@ -81,6 +92,7 @@ function showAsViewed(doc: PDFDocument, widget: PDFWidgetAnnotation): void {
   else {
     // Some writers (Acrobat among them) leave this out. Viewers forgive that in a field, but skip a drawing on a page that does not say what it is.
     if (!drawing.dict.has(SUBTYPE)) drawing.dict.set(SUBTYPE, PDFName.of('Form'));
+    const { width, height } = widget.getRectangle();
     const fit = fitting(drawing, width, height);
     if (fit) shown = context.register(context.stream(`${fit.map((n) => n.toFixed(5)).join(' ')} cm /Drawing Do`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { XObject: { Drawing: ref! } } }));
   }
