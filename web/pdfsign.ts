@@ -16,6 +16,7 @@ import { PDFDocument, PDFName, StandardFonts, degrees, type PDFFont, type PDFIma
 import fontkit from '@pdf-lib/fontkit';
 import { h } from './lib/dom';
 import { icon } from './lib/icons';
+import { flattenForm } from './pdfflatten';
 import { pageMapper, shownBox } from './pdfgeometry';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
@@ -507,7 +508,7 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
     // Signed: what was filled in becomes part of the page, no longer fields someone can change.
     let open = false;
     if (items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length) {
-      try { doc.getForm().flatten(); } catch { open = true; }
+      try { flattenForm(doc); } catch { open = true; }
     }
     return { bytes: await doc.save(), signed, missed, open };
   }
