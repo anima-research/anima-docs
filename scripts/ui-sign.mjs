@@ -9,7 +9,8 @@
 // types a line and places the date, and saves. The saved PDF is then read
 // back: the typed words are in it, the pictures are in it, the form is flat,
 // the agent's threads are answered and closed, and the history names Alice.
-// Her signature is kept for her: a second PDF takes it without the pad.
+// Her signature is kept for her: a second PDF takes it without the pad. A third
+// has a signature field of its own, which her signature must not end up under.
 //
 //   npm run build:web && node scripts/ui-sign.mjs
 //   env: SMOKE_PORT (7369), SMOKE_SHOTS ($TMPDIR/anima-docs-sign-shots), SMOKE_HEADED=1
@@ -20,7 +21,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PDFDocument, StandardFonts } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from '@cantoo/pdf-lib';
+import sharp from 'sharp';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.SMOKE_PORT ?? 7369);
@@ -57,6 +59,17 @@ async function agreement(title) {
   const form = doc.getForm();
   form.createTextField('name').addToPage(page, { x: 120, y: 592, width: 260, height: 22 });
   form.createCheckBox('agree').addToPage(page, { x: 72, y: 556, width: 14, height: 14 });
+  return Buffer.from(await doc.save());
+}
+
+/** An agreement with the PDF's own signature field, whose appearance is a white box without a /Subtype. */
+async function ownField(title) {
+  const doc = await PDFDocument.load(await agreement(title));
+  const page = doc.getPage(0), rect = [140, 470, 340, 510];
+  const white = doc.context.register(doc.context.stream('1 1 1 rg 0 0 200 40 re f', { BBox: [0, 0, 200, 40] }));
+  const field = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFString.of('sign'), F: 4, Rect: rect, P: page.ref, AP: { N: white } }));
+  page.node.addAnnot(field);
+  doc.catalog.lookup(PDFName.of('AcroForm')).lookup(PDFName.of('Fields')).push(field);
   return Buffer.from(await doc.save());
 }
 
@@ -115,6 +128,7 @@ try {
       return d.id;
     });
     for (const name of ['Lease 2026.pdf', 'Second form.pdf']) await op('attach_file', { document: id, path: `to sign/${name}`, content: (await agreement(name.replace('.pdf', ''))).toString('base64'), encoding: 'base64' });
+    await op('attach_file', { document: id, path: 'to sign/Own field.pdf', content: (await ownField('Own field')).toString('base64'), encoding: 'base64' });
     const asked = await op('add_comment', { document: id, field: 'signature', file: 'to sign/Lease 2026.pdf', near: 'Signature:', assign_to: '@Alice Chen', text: 'The lease for the new office: please sign.' });
     assert(/^Signature field on page 1 .* placed beside “Signature:”.*Assigned to Alice Chen/s.test(asked), asked);
     const init = await op('add_comment', { document: id, field: 'initials', file: 'to sign/Lease 2026.pdf', page: 1, box: [0.82, 0.9, 0.1, 0.045], assign_to: '@Alice Chen' });
@@ -224,6 +238,24 @@ try {
     await alice.locator('iframe.coll-pdf').waitFor();
     assert((await alice.evaluate(() => fetch('/api/me/signature').then((r) => r.status))) === 200, 'hers to read');
     assert((await fetch(`${ORIGIN}/api/me/signature`, { headers: { Authorization: `Bearer ${scout}` } })).status === 403, 'not an agent’s');
+  });
+
+  await step('in a PDF with a signature field of its own, her signature is on top of the field, not under it', async () => {
+    await alice.getByRole('button', { name: 'Back to the folder' }).click();
+    await row('Own field.pdf').locator('.coll-open').click();
+    await alice.locator('iframe.coll-pdf').waitFor();
+    await alice.getByRole('button', { name: 'Fill & sign' }).click();
+    await alice.locator('.sign-field.signature').click();
+    await alice.locator('.sign-item.image img[alt="Your signature"]').waitFor();
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.locator('iframe.coll-pdf').waitFor();
+    const b64 = await alice.evaluate(async (i) => { const b = new Uint8Array(await (await fetch(`/p/${i}/to%20sign/Own%20field.pdf`, { cache: 'no-store' })).arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); }, id);
+    const out = join(WORK, 'own.pdf');
+    writeFileSync(out, Buffer.from(b64, 'base64'));
+    // The field's place on the page at 72 dpi: its darkest point is ink.
+    await run('pdftoppm', ['-r', '72', '-png', '-singlefile', '-x', '140', '-y', String(792 - 510), '-W', '200', '-H', '40', out, join(WORK, 'own')]);
+    const { channels } = await sharp(join(WORK, 'own.png')).greyscale().stats();
+    assert(channels[0].min < 128, `the signature is seen in its field (darkest point ${channels[0].min})`);
   });
 
   await step('no uncaught errors in the page', async () => { assert(consoleErrors.length === 0, `errors:\n${consoleErrors.join('\n')}`); });
