@@ -480,7 +480,7 @@ export async function mountSign(o: SignOptions): Promise<SignView> {
     // placed on the page: a field drawn afterwards would cover the signature that stands in it.
     let open = false;
     if (items.some((i) => i.type === 'image') && doc.catalog.has(PDFName.of('AcroForm')) && doc.getForm().getFields().length) {
-      try { flattenForm(doc); } catch { open = true; }
+      try { flattenForm(doc, font); } catch { open = true; }
     }
 
     const pictures = new Map<Stamp, PDFImage>();

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AnnotationFlags, PDFDict, PDFDocument, PDFName, PDFStream } from '@cantoo/pdf-lib';
+import { AnnotationFlags, PDFBool, PDFDict, PDFDocument, PDFName, PDFStream, PDFString, StandardFonts, type PDFPage } from '@cantoo/pdf-lib';
 import { flattenForm } from '../web/pdfflatten.js';
 
 const hasPdfText = (() => { try { execFileSync('pdftotext', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
@@ -39,10 +39,20 @@ async function filledElsewhere(): Promise<Uint8Array> {
   return doc.save();
 }
 
+/** The words of a PDF with where they start, in points from the bottom left. */
+function wordsOf(bytes: Uint8Array): Map<string, { x: number; y: number }> {
+  const dir = mkdtempSync(join(tmpdir(), 'adocs-flat-'));
+  try {
+    writeFileSync(join(dir, 'signed.pdf'), bytes);
+    const boxes = execFileSync('pdftotext', ['-bbox', join(dir, 'signed.pdf'), '-'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return new Map([...boxes.matchAll(/xMin="([\d.-]+)" yMin="[\d.-]+" xMax="[\d.-]+" yMax="([\d.-]+)">([^<]+)</g)].map((m) => [m[3], { x: Number(m[1]), y: 792 - Number(m[2]) }]));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 test('flattening keeps the fields the signer did not touch, whoever filled them in', async () => {
   const doc = await PDFDocument.load(await filledElsewhere());
   doc.getForm().getTextField('name').setText('NEWNAME');
-  flattenForm(doc);
+  flattenForm(doc, await doc.embedFont(StandardFonts.Helvetica));
   const bytes = await doc.save();
 
   const out = await PDFDocument.load(bytes);
@@ -52,13 +62,37 @@ test('flattening keeps the fields the signer did not touch, whoever filled them 
   for (const [name, subtype] of drawings) assert.equal(subtype, PDFName.of(name === 'FlatWidgetLogo' ? 'Image' : 'Form'), `${name} says what it is`);
 
   if (!hasPdfText) return;
-  const dir = mkdtempSync(join(tmpdir(), 'adocs-flat-'));
-  try {
-    writeFileSync(join(dir, 'signed.pdf'), bytes);
-    const text = execFileSync('pdftotext', [join(dir, 'signed.pdf'), '-'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    assert.match(text, /RATE200/, 'the untouched value is still read');
-    assert.match(text, /NEWNAME/);
-    assert.doesNotMatch(text, /OLDNAME/);
-    assert.doesNotMatch(text, /HIDDENVALUE|PRINTONLY/, 'what the form did not show stays unseen');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const words = [...wordsOf(bytes).keys()];
+  assert.ok(words.includes('RATE200'), 'the untouched value is still read');
+  assert.ok(words.includes('NEWNAME') && !words.includes('OLDNAME'), 'the changed one is the new one');
+  assert.ok(!words.includes('HIDDENVALUE') && !words.includes('PRINTONLY'), 'what the form did not show stays unseen');
+});
+
+test('a field is flattened as a viewer shows it: a stale drawing, a box whose value says otherwise, a drawing of another size', { skip: !hasPdfText && 'pdftotext is not installed' }, async () => {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([612, 792]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const form = doc.getForm();
+  const drawn = (word: string, box: number[], x: number, y: number, size: number, more = {}) => doc.context.register(doc.context.stream(`BT /F ${size} Tf ${x} ${y} Td (${word}) Tj ET`, { BBox: box, Resources: { Font: { F: font.ref } }, ...more }));
+  const field = (at: PDFPage, entries: Record<string, any>) => {
+    const ref = doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Widget', F: 4, P: at.ref, ...entries }));
+    at.node.addAnnot(ref);
+    form.acroForm.addField(ref);
+  };
+  // The value was changed without its drawing, and the file says so.
+  form.acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True);
+  field(page, { FT: 'Tx', T: PDFString.of('rate'), V: PDFString.of('USD200'), DA: PDFString.of('/Helv 12 Tf 0 g'), Rect: [72, 600, 272, 620], AP: { N: drawn('USD100', [0, 0, 200, 20], 2, 5, 12) } });
+  // Shown unticked, though the form's value is Yes.
+  field(page, { FT: 'Btn', T: PDFString.of('agree'), V: 'Yes', AS: 'Off', Rect: [72, 500, 172, 520], AP: { N: { Yes: drawn('TICKED', [0, 0, 100, 20], 2, 5, 12), Off: drawn('UNTICKED', [0, 0, 100, 20], 2, 5, 12) } } });
+  // Drawn at twice the size, in a box that starts elsewhere; and turned by its matrix.
+  field(page, { FT: 'Sig', T: PDFString.of('stamp'), Rect: [100, 400, 300, 440], AP: { N: drawn('STAMP', [1000, 1000, 1400, 1080], 1100, 1020, 24) } });
+  field(page, { FT: 'Sig', T: PDFString.of('turned'), Rect: [300, 200, 320, 300], AP: { N: drawn('TURNED', [0, 0, 100, 20], 10, 5, 12, { Matrix: [0, 1, -1, 0, 0, 0] }) } });
+
+  flattenForm(doc, font);
+  const words = wordsOf(await doc.save());
+  assert.ok(words.has('USD200') && !words.has('USD100'), `the value, not its old drawing: ${[...words.keys()]}`);
+  assert.ok(words.has('UNTICKED') && !words.has('TICKED'), `the box as it was shown: ${[...words.keys()]}`);
+  const stamp = words.get('STAMP')!, turned = words.get('TURNED')!;
+  assert.ok(Math.abs(stamp.x - 150) < 2 && Math.abs(stamp.y - 410) < 6, `fitted into its field: ${JSON.stringify(stamp)}`);
+  assert.ok(turned.x >= 298 && turned.x < 320 && turned.y > 205 && turned.y < 215, `turned within its field: ${JSON.stringify(turned)}`);
 });
