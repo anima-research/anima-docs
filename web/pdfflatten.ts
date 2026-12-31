@@ -1,105 +1,46 @@
 // Making a filled-in form part of the pages: its fields become plain drawings.
 
-import { AnnotationFlags, PDFArray, PDFBool, PDFDict, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFStream, PDFString, PDFTextField, PDFWidgetAnnotation, decodePDFRawStream, type PDFDocument, type PDFFont, type PDFRef } from '@cantoo/pdf-lib';
+import { AnnotationFlags, PDFArray, PDFDict, PDFName, PDFNumber, PDFRef, PDFStream, PDFWidgetAnnotation, type PDFDocument } from '@cantoo/pdf-lib';
 
-const N = PDFName.of('N'), V = PDFName.of('V'), OFF = PDFName.of('Off'), SUBTYPE = PDFName.of('Subtype');
-const RADIO = 1 << 15;
-
-/** Whether the font has every character of a text. */
-export function holds(font: PDFFont, text: string): boolean {
-  const set = new Set(font.getCharacterSet());
-  return [...text].every((ch) => ch === '\n' || ch === '\r' || set.has(ch.codePointAt(0)!));
-}
-
-/** Hidden, for print only, or of no size: not seen by who fills in the form. */
-function unseen(widget: PDFWidgetAnnotation): boolean {
-  const { width, height } = widget.getRectangle();
-  return widget.hasFlag(AnnotationFlags.Hidden) || widget.hasFlag(AnnotationFlags.NoView) || !width || !height;
-}
-
-/** Whether a field's drawing shows something else than its value, as far as the drawing can be read. */
-function outdated(doc: PDFDocument, widget: PDFWidgetAnnotation, value: string): boolean {
-  const drawing = doc.context.lookup(widget.AP()?.get(N));
-  if (!(drawing instanceof PDFRawStream)) return false;
-  let content: string;
-  try { content = new TextDecoder('latin1').decode(decodePDFRawStream(drawing).decode()); } catch { return false; }
-  const bare = (t: string) => t.replace(/\s+/g, '');
-  const text = bare([...content.matchAll(/\(((?:\\[^]|[^\\()])*)\)|<([\da-f\s]*)>(?!>)/gi)].map((m) => (m[1] !== undefined ? PDFString.of(m[1]) : PDFHexString.of(bare(m[2]))).decodeText()).join(''));
-  // Codes that are not letters are the font's own, and say nothing here: such a drawing is taken to be right.
-  return text !== bare(value) && !/[\x00-\x1f\ufffd]/.test(text);
-}
+const SUBTYPE = PDFName.of('Subtype');
 
 /**
- * The text fields and dropdowns whose values are written anew when the form is flattened, with what they show: they have
- * no drawing, or the file says its drawings may be older than its values (viewers write them anew, too) and this one is.
+ * Flatten the document's form. The library chooses each field's drawing and puts it on the page as it stands in the
+ * file; drawn there, and not by a viewer in a field, it needs a few things put right first (see `drawable`). Which
+ * drawing is chosen, and what it says, is left to the library.
  */
-export function rewritten(doc: PDFDocument): { field: PDFTextField | PDFDropdown; text: string }[] {
-  const form = doc.getForm(), stale = form.acroForm.dict.lookup(PDFName.of('NeedAppearances')) === PDFBool.True;
-  return form.getFields().flatMap((field) => {
-    if (!(field instanceof PDFTextField || field instanceof PDFDropdown)) return [];
-    const value = field.acroField.V(), seen = field.acroField.getWidgets().filter((w) => !unseen(w));
-    if (!seen.length || !(value instanceof PDFString || value instanceof PDFHexString)) return [];
-    let text = value.decodeText();
-    // A dropdown's value may stand for a label, which is what it shows.
-    if (field instanceof PDFDropdown) text = field.acroField.getOptions().find((o) => o.value.decodeText() === text)?.display?.decodeText() ?? text;
-    return field.needsAppearancesUpdate() || (stale && seen.some((w) => outdated(doc, w, text))) ? [{ field, text }] : [];
-  });
-}
-
-/**
- * Flatten the document's form, so that the pages show what the form showed. The library puts a field's
- * appearance on the page as it stands in the file, which is not always what a viewer makes of it. So each
- * field is first given the one drawing a viewer shows for it. `font` writes the values that are written anew;
- * when it cannot write one, this throws and the form stays a form: the value is still in it.
- */
-export function flattenForm(doc: PDFDocument, font: PDFFont): void {
-  const form = doc.getForm(), anew = rewritten(doc);
-  if (!anew.every((r) => holds(font, r.text))) throw new Error('A value in this form is in a script no font here holds.');
-  for (const { field, text } of anew) {
-    field.acroField.dict.set(V, PDFHexString.fromText(text));
-    field.updateAppearances(font);
-  }
-  form.updateFieldAppearances(font);
+export function flattenForm(doc: PDFDocument): void {
+  const form = doc.getForm();
+  form.updateFieldAppearances();
   for (const page of doc.getPages()) {
     for (const ref of page.node.Annots()?.asArray() ?? []) {
       const dict = doc.context.lookup(ref);
-      if (dict instanceof PDFDict && dict.lookup(SUBTYPE) === PDFName.of('Widget')) showAsViewed(doc, PDFWidgetAnnotation.fromDict(dict));
+      if (!(dict instanceof PDFDict) || dict.lookup(SUBTYPE) !== PDFName.of('Widget')) continue;
+      const widget = PDFWidgetAnnotation.fromDict(dict);
+      const N = widget.AP()?.get(PDFName.of('N')), normal = doc.context.lookup(N);
+      // One drawing, or one for each state of a box.
+      if (normal instanceof PDFDict) dict.set(PDFName.of('AP'), doc.context.obj({ N: Object.fromEntries(normal.entries().map(([state, r]) => [state.decodeText(), drawable(doc, widget, r)])) }));
+      else if (N instanceof PDFRef) dict.set(PDFName.of('AP'), doc.context.obj({ N: drawable(doc, widget, N) }));
     }
   }
   form.flatten({ updateFieldAppearances: false });
 }
 
-/** Give a field the one drawing a viewer shows for it, in the field's own size. */
-function showAsViewed(doc: PDFDocument, widget: PDFWidgetAnnotation): void {
-  const { context } = doc, { dict } = widget;
-  let ref = widget.AP()?.get(N) as PDFRef | undefined;
-  const normal = context.lookup(ref);
-  if (!normal) return;
-  // A box has a drawing for each state. A checkbox's own state says which is shown; of radio buttons, the one the group's value names.
-  if (normal instanceof PDFDict) {
-    const inherited = (key: PDFName, d: PDFDict | undefined): unknown => d && (d.lookup(key) ?? inherited(key, d.lookupMaybe(PDFName.of('Parent'), PDFDict)));
-    const flags = inherited(PDFName.of('Ff'), dict), value = inherited(V, dict);
-    const radio = flags instanceof PDFNumber && (flags.asNumber() & RADIO) !== 0;
-    const state = radio ? value : widget.getAppearanceState() ?? value;
-    ref = ((state instanceof PDFName ? normal.get(state) : undefined) ?? normal.get(OFF)) as PDFRef | undefined;
-  }
-  // The signer did not see it, so it is not on what they signed.
-  if (unseen(widget)) ref = undefined;
-
-  const drawing = context.lookup(ref);
-  let shown = ref;
-  if (!(drawing instanceof PDFStream)) shown = context.register(context.formXObject([]));
-  else {
-    // Some writers (Acrobat among them) leave this out. Viewers forgive that in a field, but skip a drawing on a page that does not say what it is.
-    if (!drawing.dict.has(SUBTYPE)) drawing.dict.set(SUBTYPE, PDFName.of('Form'));
-    const { width, height } = widget.getRectangle();
-    const fit = fitting(drawing, width, height);
-    if (fit) shown = context.register(context.stream(`${fit.map((n) => n.toFixed(5)).join(' ')} cm /Drawing Do`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { XObject: { Drawing: ref! } } }));
-  }
-  dict.set(PDFName.of('AP'), context.obj({ N: normal instanceof PDFDict ? { Off: shown! } : shown! }));
+/** A field's drawing as it can stand on the page, looking as it does in the field. */
+function drawable<T>(doc: PDFDocument, widget: PDFWidgetAnnotation, ref: T): T | PDFRef {
+  const { context } = doc, drawing = context.lookup(ref as PDFRef);
+  if (!(drawing instanceof PDFStream)) return ref;
+  const { width, height } = widget.getRectangle();
+  // Hidden, for print only, or of no size: the signer did not see it, so it is not on what they signed.
+  if (widget.hasFlag(AnnotationFlags.Hidden) || widget.hasFlag(AnnotationFlags.NoView) || !width || !height) return context.register(context.formXObject([]));
+  // Some writers (Acrobat among them) leave this out. Viewers forgive that in a field, but skip a drawing on a page that does not say what it is.
+  if (!drawing.dict.has(SUBTYPE)) drawing.dict.set(SUBTYPE, PDFName.of('Form'));
+  const fit = fitting(drawing, width, height);
+  if (!fit) return ref;
+  return context.register(context.stream(`${fit.map((n) => n.toFixed(5)).join(' ')} cm /Drawing Do`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, width, height], Resources: { XObject: { Drawing: ref as PDFRef } } }));
 }
 
-/** What fits a drawing's box, turned by its matrix, into a field of this size; null when it fits as it is. */
+/** What fits a drawing's box, turned by its matrix, into a field of this size, as viewers do; null when it fits as it is. */
 function fitting(drawing: PDFStream, width: number, height: number): number[] | null {
   const box = drawing.dict.lookupMaybe(PDFName.of('BBox'), PDFArray)?.asRectangle();
   if (!box) return null;
